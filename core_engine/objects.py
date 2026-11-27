@@ -9,11 +9,13 @@
      和这个对象这个谓词最新一条一样（值和方法都一样）就不追加，所以可以重复调用。
   4. org.country：登记库没有申办方国家，按名问一次模型（atlas_org_country_cache），记 method=model。
 清库（M40）：python -m core_engine.objects reset --dry-run | --confirm，见文件末尾的 reset。
+按登记号同步（M41-R7）：python -m core_engine.objects sync-ncts NCT... ，见 sync_ncts。
 """
 import json
 import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import httpx
 from loguru import logger
@@ -124,6 +126,21 @@ def fetch_versions(version_ids: list[str]) -> tuple[list[dict], list[str]]:
     return items, missing
 
 
+def fetch_current_versions(ncts: list[str]) -> dict[str, str]:
+    """登记号 → fabric 里这个登记现行版本的版本号：GET /api/fabric/records（clinicaltrials、mode=current、截止时间是现在），
+    每次最多 100 个登记号；fabric 里没有的登记号不在返回里。"""
+    headers = {"Authorization": f"Bearer {APP.FABRIC_READ_TOKEN}"}
+    found = {}
+    with httpx.Client(base_url=APP.FABRIC_API_URL, headers=headers, timeout=60) as client:
+        for i in range(0, len(ncts), 100):
+            r = client.get("/api/fabric/records", params={
+                "source_id": "clinicaltrials", "is_demo": "false", "mode": "current", "limit": 100,
+                "cutoff": datetime.now(timezone.utc).isoformat(), "source_record_ids": ncts[i:i + 100]})
+            r.raise_for_status()
+            found.update({v["source_record_id"]: v["version_id"] for v in r.json().get("items", [])})
+    return found
+
+
 COUNTRY_PROMPT = """临床试验申办方：{name}
 这个试验的研究中心所在国家（仅供参考，不等于申办方国家）：{countries}
 问：这个机构总部在哪个国家？只输出 JSON：{{"country": "ISO 3166-1 两位大写代码，拿不准就写 unknown", "reason": "一句话理由"}}"""
@@ -214,6 +231,20 @@ def sync_trials(version_ids: list[str], engine=None, fetch=fetch_versions, ask=a
     return {"items": results, "missing": missing, "skipped": skipped, "countries_asked": len(todo)}
 
 
+def sync_ncts(ncts: list[str], engine=None, current=fetch_current_versions, fetch=fetch_versions,
+              ask=ask_country) -> dict:
+    """按登记号同步（M41-R7）：每个登记号从 fabric 取它的现行版本，走原有的 sync_trials 建对象、追加说法。
+    申办方国家：sync_trials 先查 atlas_org_country_cache，缓存里有的名不再问模型。fabric 里没有的登记号记在 not_in_fabric。"""
+    ncts = list(dict.fromkeys(n.strip().upper() for n in ncts))
+    versions = current(ncts)
+    out = {"items": [], "missing": [], "skipped": [], "countries_asked": 0}
+    if versions:
+        out = sync_trials(list(versions.values()), engine=engine, fetch=fetch, ask=ask)
+    return {"requested": len(ncts), "synced": len(out["items"]), "claims_added": sum(i["claims_added"] for i in out["items"]),
+            "countries_asked": out["countries_asked"], "not_in_fabric": [n for n in ncts if n not in versions],
+            "missing": out["missing"], "skipped": out["skipped"]}
+
+
 # ── 读 ────────────────────────────────────────────────────────────────
 def _claims(conn, subject_ids: list[str], limit: int = 1000) -> list[dict]:
     rows = conn.execute(text(
@@ -298,7 +329,17 @@ def main(argv=None) -> int:
     cmd = sub.add_parser("reset", help="删光对象和说法（保留国家缓存）")
     cmd.add_argument("--confirm", action="store_true", help="真删")
     cmd.add_argument("--dry-run", action="store_true", help="只数不删")
+    sync = sub.add_parser("sync-ncts", help="按登记号从 fabric 取现行版本，同步进对象和说法（M41-R7）")
+    sync.add_argument("ncts", nargs="+", metavar="NCT", help="登记号，如 NCT06387069")
     args = parser.parse_args(argv)
+    if args.command == "sync-ncts":
+        bad = [n for n in args.ncts if not re.fullmatch(r"NCT\d{8}", n.strip().upper())]
+        if bad:
+            print(json.dumps({"error": "invalid_nct", "ncts": bad}))
+            return 2
+        result = sync_ncts(args.ncts)
+        print(json.dumps(result))
+        return 1 if result["not_in_fabric"] or result["missing"] else 0
     if not (args.confirm or args.dry_run):
         print(json.dumps({"error": "refused: give --dry-run or --confirm"}))
         return 2
