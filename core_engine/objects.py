@@ -8,6 +8,7 @@
   3. 追加说法 trial.phase / trial.status / trial.sponsor / trial.studies（method=registry，quote 是原文）；
      和这个对象这个谓词最新一条一样（值和方法都一样）就不追加，所以可以重复调用。
   4. org.country：登记库没有申办方国家，按名问一次模型（atlas_org_country_cache），记 method=model。
+清库（M40）：python -m core_engine.objects reset --dry-run | --confirm，见文件末尾的 reset。
 """
 import json
 import re
@@ -265,3 +266,47 @@ def org_timeline(org_id: str, engine=None) -> dict | None:
             "SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate='trial.sponsor' "
             "AND value->>'object_id' = :o LIMIT 500"), {"o": org_id})]
         return {**org, "trials": sorted(trials), "timeline": _claims(conn, [org_id, *trials], 2000)}
+
+
+# ── 清库（M40-R6）──────────────────────────────────────────────────────
+RESET_TABLES = ("atlas_objects", "atlas_claims")  # 国家缓存 atlas_org_country_cache 和旧表不动
+
+
+def reset(dry_run: bool, engine=None) -> dict:
+    """删光 atlas_objects 和 atlas_claims 的行，返回 {"dry_run", "deleted": {表名: 行数}}；dry_run 只数不删。
+    说法表有"只追加"的行触发器（V019），逐行 DELETE 会被它拒绝，所以用 TRUNCATE（语句级，不触发行触发器；
+    说法表指向对象表，两张一起清）。不关触发器；序号（claim_id）从头排。数和清在同一个事务里，清之前先锁住两张表。"""
+    from db.session import get_engine
+
+    with (engine or get_engine()).begin() as conn:
+        if not dry_run:
+            conn.execute(text("SET LOCAL lock_timeout = '30s'"))
+            conn.execute(text("LOCK TABLE atlas_claims, atlas_objects IN ACCESS EXCLUSIVE MODE"))
+        deleted = {t: conn.execute(text(f"SELECT count(*) FROM {t}")).scalar() for t in RESET_TABLES}
+        if not dry_run:
+            conn.execute(text("TRUNCATE TABLE atlas_claims, atlas_objects RESTART IDENTITY"))
+    return {"dry_run": dry_run, "deleted": deleted}
+
+
+def main(argv=None) -> int:
+    """python -m core_engine.objects reset --dry-run | --confirm（经 scripts/atlas.sh run）。
+    不带 --confirm 也不带 --dry-run：拒绝，退出码 2；两个都带：只数不删。最后一行是 JSON。"""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m core_engine.objects")
+    sub = parser.add_subparsers(dest="command", required=True)
+    cmd = sub.add_parser("reset", help="删光对象和说法（保留国家缓存）")
+    cmd.add_argument("--confirm", action="store_true", help="真删")
+    cmd.add_argument("--dry-run", action="store_true", help="只数不删")
+    args = parser.parse_args(argv)
+    if not (args.confirm or args.dry_run):
+        print(json.dumps({"error": "refused: give --dry-run or --confirm"}))
+        return 2
+    print(json.dumps(reset(dry_run=args.dry_run)))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())
