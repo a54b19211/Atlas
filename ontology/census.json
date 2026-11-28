@@ -1,0 +1,23 @@
+{
+  "version": "c1.2026-11-28.1",
+  "official": {
+    "url": "https://clinicaltrials.gov/api/v2/studies",
+    "proxy": "http://127.0.0.1:7890",
+    "user_agent": "Mozilla/5.0 (compatible; registry-census/1.0)",
+    "timeout_seconds": 60
+  },
+  "reconcile_tolerance": 0.01,
+  "censuses": {
+    "cn_drug_trials": {
+      "description": "2020 年起首次公布的干预性药物试验，试验点含中国内地、香港、澳门，或者还没登记试验点",
+      "query": "AREA[StudyType]INTERVENTIONAL AND AREA[InterventionType](DRUG OR BIOLOGICAL OR GENETIC) AND AREA[StudyFirstPostDate]RANGE[2020-01-01,MAX] AND (AREA[LocationCountry](China OR \"Hong Kong\" OR Macau) OR AREA[LocationCountry]MISSING)",
+      "filters": {
+        "study_type": "INTERVENTIONAL",
+        "intervention_types": ["DRUG", "BIOLOGICAL", "GENETIC"],
+        "first_posted_from": "2020-01-01",
+        "countries": ["China", "Hong Kong", "Macau"],
+        "allow_no_location": true
+      }
+    }
+  }
+}

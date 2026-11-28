@@ -1,0 +1,14 @@
+# 普查盘取数（M6）：从 fabric 底账重算一份快照。由 atlas-census.timer 每周日北京时间 03:00 触发。
+# 装法（项目经理做）：cp 到 ~/.config/systemd/user/ ，systemctl --user daemon-reload ，enable --now atlas-census.timer。
+# 和 atlas-pull 无关。
+[Unit]
+Description=Atlas census snapshot from the fabric ledger
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/atlas
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/data/projects/atlas/scripts/atlas.sh run core_engine.census pull cn_drug_trials
+TimeoutStartSec=3600
+UMask=0077
