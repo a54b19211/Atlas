@@ -3,11 +3,17 @@
 
   pull <盘号>    取一份快照：官方接口数 1 次总数（对账用）→ 翻 fabric 的 /api/fabric/records → 筛 → 一次事务写库。
   status <盘号>  打印最近一份快照的那一行 JSON。
-表在 V020（atlas_census_pulls、atlas_census_members）。只读 fabric（GET），不建对象、不写说法、不送 WeKnora。
+  sponsors <盘号>  重算申办方表 atlas_sponsors（M7）：判国家、数已知试验、标待复核。 review  人工复核（M7-R6）。
+表在 V020（atlas_census_pulls、atlas_census_members）、V021（atlas_sponsors）。只读 fabric（GET），不建对象，不送 WeKnora。
 """
+import csv
 import json
+import random
+import re
 import sys
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -16,9 +22,14 @@ from loguru import logger
 from sqlalchemy import text
 
 from config.settings import APP
-from core_engine.objects import normalize_name
+from core_engine.objects import LLM_WORKERS, ask_country, normalize_name
 
 CENSUS_FILE = Path(__file__).resolve().parents[1] / "ontology" / "census.json"
+PLACES_FILE = Path(__file__).resolve().parents[1] / "ontology" / "cn_places.json"
+CN_CODES = ("CN", "HK", "MO")
+CN_SITE_COUNTRIES = {"China", "Hong Kong", "Macau"}
+ASK_CHUNK = 200  # 问模型每 200 个名写一次缓存，中途断了不白问
+SAMPLE_SIZE = 100
 PAGE_LIMIT = 100
 PAGE_RETRIES = 3
 INSERT_BATCH = 1000
@@ -238,16 +249,277 @@ def list_pulls(census_id: str | None = None, limit: int = 20, engine=None) -> li
     return [{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in r.items()} for r in rows]
 
 
+# ── 申办方国家和复核（M7）─────────────────────────────────────────────
+def load_places(path: Path = PLACES_FILE) -> dict:
+    """读 ontology/cn_places.json，返回 {version, places}。"""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return {"version": doc["version"], "places": doc["places"]}
+
+
+def place_regex(places: list[str]) -> re.Pattern:
+    """整词、不分大小写；长的地名排前面，同一位置取最长的。"""
+    alts = "|".join(r"\s+".join(re.escape(w) for w in p.split()) for p in sorted(places, key=len, reverse=True))
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{alts})(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def find_place(name: str, regex: re.Pattern) -> str | None:
+    """名称里最靠前的中国地名，按名称里的写法返回；没有返回 None（M7-R3 第 4 条）。"""
+    m = regex.search(name or "")
+    return m.group(0) if m else None
+
+
+def sponsor_stats(trials: dict[str, list]) -> tuple[int, int, int]:
+    """trials：登记号 → 试验点国家列表。返回 (known_trials, site_trials, cn_site_trials)（M7-R3、R4）。"""
+    sited = [c for c in trials.values() if c]
+    return len(trials), len(sited), sum(1 for c in sited if set(c) & CN_SITE_COUNTRIES)
+
+
+def needs_review_flag(country: str, site_trials: int, cn_site_trials: int, exempt_place: str | None) -> bool:
+    """M7-R3 四条同时满足：国家是 CN/HK/MO；有登记试验点的已知试验；它们都没有中国试验点；名称不含中国地名。"""
+    return country in CN_CODES and site_trials > 0 and cn_site_trials == 0 and exempt_place is None
+
+
+def is_china_sponsor(country: str, needs_review: bool, reviewed_country: str | None = None) -> bool:
+    """M7-R5 口径：有复核结论以 reviewed_country 为准；否则国家在 CN/HK/MO 且 needs_review 为假。"""
+    if reviewed_country:
+        return reviewed_country in CN_CODES
+    return country in CN_CODES and not needs_review
+
+
+def build_sponsors(members: list[dict], atlas_trials: list[dict], atlas_orgs: list[dict]) -> dict[str, dict]:
+    """规范化名 → {name, lead_class, trials}（M7-R1 的名单、R3 的"已知试验"）。
+    members：快照成员 {nct, name, norm, lead_class, countries}；atlas_trials：Atlas 的试验对象 {nct, name(申办方名), norm,
+    countries}（countries 是 trial.site_countries 的最新值，没有这条说法是 None）；atlas_orgs：Atlas 的 org 对象 {name, norm}。
+    已知试验 ＝ 快照里它主申办的 ＋ Atlas 里它主申办的，按登记号去重；两边都有时，Atlas 有试验点说法的以 Atlas 为准。
+    name 取快照里出现最多的写法（并列取字典序小的），只在 Atlas 里的取 Atlas 的名；lead_class 取快照里出现最多的。"""
+    book: dict[str, dict] = {}
+    names: dict[str, Counter] = {}
+    classes: dict[str, Counter] = {}
+    for m in members:
+        book.setdefault(m["norm"], {"trials": {}})["trials"][m["nct"]] = list(m["countries"] or [])
+        names.setdefault(m["norm"], Counter())[m["name"]] += 1
+        if m.get("lead_class"):
+            classes.setdefault(m["norm"], Counter())[m["lead_class"]] += 1
+    for t in atlas_trials:
+        trials = book.setdefault(t["norm"], {"trials": {}})["trials"]
+        if t["countries"] is not None or t["nct"] not in trials:
+            trials[t["nct"]] = list(t["countries"] or [])
+        if t["name"]:
+            names.setdefault(t["norm"], Counter())[t["name"]] += 0
+    for o in atlas_orgs:
+        book.setdefault(o["norm"], {"trials": {}})
+        if o["name"]:
+            names.setdefault(o["norm"], Counter())[o["name"]] += 0
+    for norm, entry in book.items():
+        pick = lambda c: sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]  # noqa: E731
+        entry["name"] = pick(names[norm]) if names.get(norm) else norm
+        entry["lead_class"] = pick(classes[norm]) if classes.get(norm) else None
+    return book
+
+
+def _org_norm(row) -> str:
+    """org 对象的规范化名：registry_name 的 id_value 就是；别的编号方案按名称规范化。"""
+    return row.id_value if row.id_scheme == "registry_name" else normalize_name(row.name, org=True)
+
+
+def _latest_ok_pull(conn, census_id: str) -> int | None:
+    return conn.execute(text("SELECT pull_id FROM atlas_census_pulls WHERE census_id = :c AND ok "
+                             "ORDER BY finished_at DESC, pull_id DESC LIMIT 1"), {"c": census_id}).scalar()
+
+
+def _read_inputs(conn, pull_id: int):
+    members = [{"nct": r.nct, "name": r.lead_sponsor, "norm": r.lead_sponsor_norm, "lead_class": r.lead_class,
+                "countries": r.countries} for r in conn.execute(text(
+                    "SELECT nct, lead_sponsor, lead_sponsor_norm, lead_class, countries FROM atlas_census_members "
+                    "WHERE pull_id = :p AND lead_sponsor_norm IS NOT NULL AND lead_sponsor_norm <> '' LIMIT 200000"),
+                {"p": pull_id})]
+    atlas_trials = [{"nct": r.subject_id.split(":", 2)[2], "name": r.name, "norm": _org_norm(r),
+                     "countries": r.site_countries} for r in conn.execute(text(
+                         "WITH sp AS (SELECT DISTINCT ON (subject_id) subject_id, value->>'object_id' AS org_id "
+                         "  FROM atlas_claims WHERE predicate = 'trial.sponsor' ORDER BY subject_id, claim_id DESC), "
+                         "sc AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims "
+                         "  WHERE predicate = 'trial.site_countries' ORDER BY subject_id, claim_id DESC) "
+                         "SELECT sp.subject_id, o.id_scheme, o.id_value, o.name, sc.value AS site_countries "
+                         "FROM sp JOIN atlas_objects o ON o.object_id = sp.org_id AND o.kind = 'org' "
+                         "LEFT JOIN sc ON sc.subject_id = sp.subject_id LIMIT 200000"))]
+    atlas_orgs = [{"name": r.name, "norm": _org_norm(r)} for r in conn.execute(text(
+        "SELECT id_scheme, id_value, name FROM atlas_objects WHERE kind = 'org' LIMIT 200000"))]
+    return members, [t for t in atlas_trials if t["norm"]], [o for o in atlas_orgs if o["norm"]]
+
+
+def _ask_failed(answer: dict) -> bool:
+    """ask_country 把"调用失败"和"答不出"都记 unknown；失败时没有理由，这种不写缓存，下次重问。"""
+    return answer["country"] == "unknown" and not answer["reason"]
+
+
+def resolve_countries(engine, names: dict[str, str], ask=None) -> tuple[dict[str, dict], dict]:
+    """M7-R1：规范化名 → 缓存里的国家；缓存没有的问模型一次（最多 LLM_WORKERS 个并发），结果写回缓存。
+    names：规范化名 → 要问的名称。返回 (缓存里查到或新问到的, {asked, failed, seconds})。"""
+    ask = ask or ask_country
+    norms = sorted(names)
+    cached: dict[str, dict] = {}
+    with engine.connect() as conn:
+        for i in range(0, len(norms), 2000):
+            cached.update({r.name_norm: dict(r._mapping) for r in conn.execute(text(
+                "SELECT name_norm, country, reason, model FROM atlas_org_country_cache WHERE name_norm = ANY(:n)"),
+                {"n": norms[i:i + 2000]})})
+    todo = [n for n in norms if n not in cached]
+    started, failed = time.time(), 0
+
+    def one(norm):
+        try:
+            return ask(names[norm], [])
+        except Exception as e:  # 一次调用出错不拖垮整批：记失败，下次重问
+            logger.warning(f"[census] 问模型出错（{type(e).__name__}）")
+            return {"country": "unknown", "reason": "", "model": ""}
+
+    for i in range(0, len(todo), ASK_CHUNK):
+        chunk = todo[i:i + ASK_CHUNK]
+        with ThreadPoolExecutor(LLM_WORKERS) as pool:
+            answers = list(pool.map(one, chunk))
+        good = {n: a for n, a in zip(chunk, answers) if not _ask_failed(a)}
+        failed += len(chunk) - len(good)
+        with engine.begin() as conn:
+            for n, a in good.items():
+                conn.execute(text("INSERT INTO atlas_org_country_cache (name_norm, country, reason, model) "
+                                  "VALUES (:n, :country, :reason, :model) ON CONFLICT (name_norm) DO NOTHING"),
+                             {"n": n, **a})
+        cached.update({n: {"name_norm": n, **a} for n, a in good.items()})
+        logger.info(f"[census] 已问模型 {min(i + ASK_CHUNK, len(todo))}/{len(todo)}，失败 {failed}")
+    return cached, {"asked": len(todo), "failed": failed, "seconds": round(time.time() - started, 1)}
+
+
+def _write_sponsors(engine, rows: list[dict]):
+    """整表一个事务：upsert 每个名（reviewed 三栏不动；有复核结论的 needs_review 一直为假），
+    再删掉这次没有的名（有复核结论的留着）。"""
+    cols = ("name_norm", "name", "lead_class", "country", "country_method", "needs_review", "exempt_place",
+            "known_trials", "site_trials", "cn_site_trials")
+    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols[1:] if c != "needs_review")
+    sql = (f"INSERT INTO atlas_sponsors ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)}) "
+           f"ON CONFLICT (name_norm) DO UPDATE SET {sets}, needs_review = CASE WHEN atlas_sponsors.reviewed_at "
+           f"IS NOT NULL THEN FALSE ELSE EXCLUDED.needs_review END")
+    with engine.begin() as conn:
+        for i in range(0, len(rows), INSERT_BATCH):
+            conn.execute(text(sql), rows[i:i + INSERT_BATCH])
+        conn.execute(text("DELETE FROM atlas_sponsors WHERE reviewed_at IS NULL AND name_norm <> ALL(:n)"),
+                     {"n": [r["name_norm"] for r in rows]})
+
+
+def write_sample(engine, pull_id: int, out_dir: Path = Path("/data/tmp")) -> tuple[Path, int]:
+    """M7-R8：out_dir/sponsor-sample-<pull_id>.csv：全部待复核的名 ＋ 随机 100 个判为中国（CN/HK/MO）的其余名。"""
+    with engine.connect() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT s.name_norm, s.name, s.country, s.lead_class, s.known_trials, s.site_trials, s.cn_site_trials, "
+            "s.needs_review, s.exempt_place, c.reason FROM atlas_sponsors s "
+            "LEFT JOIN atlas_org_country_cache c USING (name_norm) "
+            "WHERE s.country IN ('CN', 'HK', 'MO') ORDER BY s.name_norm LIMIT 100000"))]
+    review_rows = [r for r in rows if r["needs_review"]]
+    rest = [r for r in rows if not r["needs_review"]]
+    picked = sorted(random.Random(pull_id).sample(rest, min(SAMPLE_SIZE, len(rest))), key=lambda r: r["name_norm"])
+    path = out_dir / f"sponsor-sample-{pull_id}.csv"
+    fields = ["group", "name", "country", "lead_class", "known_trials", "site_trials", "cn_site_trials",
+              "needs_review", "exempt_place", "reason"]
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for group, part in (("needs_review", review_rows), ("sample", picked)):
+            for r in part:
+                w.writerow({**r, "group": group})
+    return path, len(review_rows) + len(picked)
+
+
+def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/tmp")) -> dict:
+    """重算申办方表（M7-R1、R3、R4、R8）：最近一份 ok 快照的主申办方 ＋ Atlas 的 org 对象，按规范化名去重；
+    判国家（缓存→模型）；数已知试验；按复核规则标 needs_review；整表一个事务写；最后写抽样表。"""
+    from db.session import get_engine
+
+    engine = engine or get_engine()
+    started = time.time()
+    with engine.connect() as conn:
+        pull_id = _latest_ok_pull(conn, census_id)
+        if pull_id is None:
+            raise LookupError("no_ok_pull")
+        members, atlas_trials, atlas_orgs = _read_inputs(conn, pull_id)
+    book = build_sponsors(members, atlas_trials, atlas_orgs)
+    answers, asked = resolve_countries(engine, {n: e["name"] for n, e in book.items()}, ask)
+    regex = place_regex(load_places()["places"])
+    rows = []
+    for norm, e in book.items():
+        country = (answers.get(norm) or {}).get("country", "unknown")
+        known, site, cn_site = sponsor_stats(e["trials"])
+        exempt = find_place(e["name"], regex)
+        rows.append({"name_norm": norm, "name": e["name"], "lead_class": e["lead_class"], "country": country,
+                     "country_method": "model", "needs_review": needs_review_flag(country, site, cn_site, exempt),
+                     "exempt_place": exempt, "known_trials": known, "site_trials": site, "cn_site_trials": cn_site})
+    _write_sponsors(engine, rows)
+    sample, sample_rows = write_sample(engine, pull_id, out_dir)
+    return {"census_id": census_id, "pull_id": pull_id, "sponsors": len(rows), "asked_model": asked["asked"],
+            "model_failed": asked["failed"], "model_seconds": asked["seconds"],
+            "china": sum(r["country"] in CN_CODES for r in rows), "needs_review": sum(r["needs_review"] for r in rows),
+            "sample": str(sample), "sample_rows": sample_rows, "seconds": round(time.time() - started, 1)}
+
+
+def review(name: str, country: str, evidence: str, engine=None) -> dict:
+    """M7-R6 人工复核：写 reviewed 三栏、needs_review 置假；对应的 org 对象存在就追加一条 org.country 说法（method=reviewed）。"""
+    from core_engine.objects import append_claim
+    from db.session import get_engine
+
+    norm, country = normalize_name(name, org=True), country.upper()
+    with (engine or get_engine()).begin() as conn:
+        found = conn.execute(text("UPDATE atlas_sponsors SET reviewed_country = :c, reviewed_evidence = :e, "
+                                  "reviewed_at = NOW(), needs_review = FALSE WHERE name_norm = :n RETURNING name"),
+                             {"c": country, "e": evidence, "n": norm}).first()
+        if not found:
+            raise LookupError("no_such_sponsor")
+        org_id = f"org:registry_name:{norm}"
+        has_org = bool(conn.execute(text("SELECT 1 FROM atlas_objects WHERE object_id = :o AND kind = 'org'"),
+                                    {"o": org_id}).first())
+        if has_org:
+            append_claim(conn, {"subject_id": org_id, "predicate": "org.country", "method": "reviewed",
+                                "value": {"country": country}, "version_id": None, "quote": evidence})
+    return {"name_norm": norm, "name": found[0], "reviewed_country": country, "org_claim": has_org}
+
+
+def list_sponsors(country: str | None = None, needs_review: bool | None = None, engine=None) -> list[dict]:
+    """申办方表（M7-R7）。country 按口径里的国家筛：有复核结论的用 reviewed_country，否则用 country。"""
+    from db.session import get_engine
+
+    sql = ("SELECT name_norm, name, lead_class, country, country_method, needs_review, exempt_place, known_trials, "
+           "site_trials, cn_site_trials, reviewed_country, reviewed_evidence, reviewed_at FROM atlas_sponsors "
+           "WHERE (CAST(:c AS text) IS NULL OR COALESCE(reviewed_country, country) = :c) "
+           "AND (CAST(:r AS boolean) IS NULL OR needs_review = :r) ORDER BY name_norm LIMIT 50000")
+    with (engine or get_engine()).connect() as conn:
+        rows = conn.execute(text(sql), {"c": country.upper() if country else None, "r": needs_review}).mappings().all()
+    return [{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in r.items()} for r in rows]
+
+
 # ── 命令行 ────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
-    """python -m core_engine.census pull|status <盘号>（经 scripts/atlas.sh run）。最后一行是 JSON。"""
+    """python -m core_engine.census pull|status|sponsors <盘号>；review --name --country --evidence（经 scripts/atlas.sh run）。
+    最后一行是 JSON。"""
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m core_engine.census")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, help_ in (("pull", "取一份快照"), ("status", "打印最近一份快照的那一行")):
+    for name, help_ in (("pull", "取一份快照"), ("status", "打印最近一份快照的那一行"),
+                        ("sponsors", "重算申办方表（M7）")):
         sub.add_parser(name, help=help_).add_argument("census_id")
+    rv = sub.add_parser("review", help="人工复核一个申办方的国家（M7-R6）")
+    rv.add_argument("--name", required=True)
+    rv.add_argument("--country", required=True, help="两位国家代码，如 CN、US")
+    rv.add_argument("--evidence", required=True, help="出处")
     args = parser.parse_args(argv)
+    if args.command == "review":
+        country, evidence = args.country.strip().upper(), args.evidence.strip()
+        if not re.fullmatch(r"[A-Z]{2}", country) or not evidence:
+            print(json.dumps({"error": "invalid_args", "detail": "country 要两位字母，evidence 不能空"}, ensure_ascii=False))
+            return 2
+        try:
+            print(json.dumps(review(args.name, country, evidence), ensure_ascii=False))
+            return 0
+        except LookupError:
+            print(json.dumps({"error": "no_such_sponsor", "name": args.name}, ensure_ascii=False))
+            return 1
     try:
         load_census(args.census_id)
     except KeyError:
@@ -257,6 +529,18 @@ def main(argv=None) -> int:
         latest = list_pulls(args.census_id, 1)
         print(json.dumps(latest[0] if latest else {"error": "no_pull"}, ensure_ascii=False))
         return 0 if latest else 1
+    if args.command == "sponsors":
+        try:
+            result = sponsors(args.census_id)
+        except LookupError:
+            print(json.dumps({"error": "no_ok_pull", "census_id": args.census_id}))
+            return 1
+        except Exception as e:  # 不带令牌、连接串，只打印错误类型
+            logger.error(f"[census] 重算申办方失败：{type(e).__name__}")
+            print(json.dumps({"error": "sponsors_failed", "kind": type(e).__name__}))
+            return 1
+        print(json.dumps(result, ensure_ascii=False))
+        return 1 if result["model_failed"] else 0  # 有问失败的名：表已写，再跑一次补
     try:
         result = pull(args.census_id)
     except Exception as e:  # 取数或写库出错：不带令牌、连接串，只打印错误类型

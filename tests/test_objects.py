@@ -31,7 +31,8 @@ def test_trial_plan():
     assert plan["org"]["object_id"] == "org:registry_name:jiangsu hengrui medicine"
     assert sorted(d["object_id"] for d in plan["drugs"]) == ["drug:dev_code:SHR1316", "drug:name:carboplatin"]
     by = {c["predicate"]: c for c in plan["claims"]}
-    assert set(by) == {"trial.phase", "trial.status", "trial.sponsor", "trial.studies"}
+    assert set(by) == {"trial.phase", "trial.status", "trial.sponsor", "trial.studies", "trial.site_countries"}
+    assert by["trial.site_countries"]["value"] == ["China", "Japan"] and by["trial.site_countries"]["quote"] == "China, Japan"
     assert by["trial.sponsor"]["quote"] == "Jiangsu HengRui Medicine Co., Ltd."
     assert all(c["method"] == "registry" and c["version_id"] == "a" * 64 for c in plan["claims"])
     assert plan["countries"] == ["China", "Japan"]

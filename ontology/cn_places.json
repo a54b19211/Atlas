@@ -1,0 +1,17 @@
+{
+  "version": "p1.2026-11-28.1",
+  "description": "中国地名表（M7-R3 第 4 条）：China、Chinese、全部省级行政区和省会、计划单列市、江苏 13 个设区市的常用英文写法。人写，改了就升版本。按整词、不分大小写匹配申办方名称；台湾不收（卡里没点名，按大陆、香港、澳门口径）。",
+  "places": [
+    "China", "Chinese",
+    "Beijing", "Tianjin", "Shanghai", "Chongqing",
+    "Hebei", "Shanxi", "Liaoning", "Jilin", "Heilongjiang", "Jiangsu", "Zhejiang", "Anhui", "Fujian", "Jiangxi",
+    "Shandong", "Henan", "Hubei", "Hunan", "Guangdong", "Hainan", "Sichuan", "Guizhou", "Yunnan", "Shaanxi", "Gansu",
+    "Qinghai", "Inner Mongolia", "Guangxi", "Tibet", "Ningxia", "Xinjiang", "Hong Kong", "Macau", "Macao",
+    "Shijiazhuang", "Taiyuan", "Shenyang", "Changchun", "Harbin", "Nanjing", "Hangzhou", "Hefei", "Fuzhou", "Nanchang",
+    "Jinan", "Zhengzhou", "Wuhan", "Changsha", "Guangzhou", "Haikou", "Chengdu", "Guiyang", "Kunming", "Xi'an", "Xian",
+    "Lanzhou", "Xining", "Hohhot", "Nanning", "Lhasa", "Yinchuan", "Urumqi",
+    "Dalian", "Qingdao", "Ningbo", "Xiamen", "Shenzhen",
+    "Wuxi", "Xuzhou", "Changzhou", "Suzhou", "Nantong", "Lianyungang", "Huai'an", "Huaian", "Yancheng", "Yangzhou",
+    "Zhenjiang", "Taizhou", "Suqian"
+  ]
+}

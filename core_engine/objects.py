@@ -5,7 +5,7 @@
   1. GET /api/fabric/versions?version_ids=..  每次最多 100 个。
   2. 每个 clinicaltrials 版本：trial 按 NCT 号；org 按规范化的申办方名（registry_name）；
      drug 按研发代号（dev_code，像 ABC-123、ISM001-055）或规范化的干预名（name）。
-  3. 追加说法 trial.phase / trial.status / trial.sponsor / trial.studies（method=registry，quote 是原文）；
+  3. 追加说法 trial.phase / trial.status / trial.sponsor / trial.studies / trial.site_countries（method=registry，quote 是原文）；
      和这个对象这个谓词最新一条一样（值和方法都一样）就不追加，所以可以重复调用。
   4. org.country：登记库没有申办方国家，按名问一次模型（atlas_org_country_cache），记 method=model。
 清库（M40）：python -m core_engine.objects reset --dry-run | --confirm，见文件末尾的 reset。
@@ -107,6 +107,8 @@ def trial_plan(item: dict) -> dict | None:
                        "quote": "; ".join(d["name"] for d in drug_list)})
 
     countries = sorted({loc.get("country") for loc in facts.get("locations") or [] if (loc or {}).get("country")})
+    # M7-R2：试验点国家，值是排序去重的国家名列表，没有试验点是空列表
+    claims.append({"predicate": "trial.site_countries", "value": countries, "quote": ", ".join(countries)})
     for c in claims:
         c.update(subject_id=trial["object_id"], method="registry", version_id=vid)
     return {"version_id": vid, "nct": nct, "trial": trial, "org": org, "drugs": list(drugs.values()),
@@ -280,9 +282,15 @@ def get_trial(nct: str, engine=None) -> dict | None:
         claims = _claims(conn, [oid])
         phase, status = _current(claims, "trial.phase"), _current(claims, "trial.status")
         sponsor, studies = _current(claims, "trial.sponsor"), _current(claims, "trial.studies")
+        brief = _org_brief(conn, sponsor["value"]["object_id"]) if sponsor else None
+        if brief:  # M7-R7：申办方表里的复核标记；表里没有这个申办方就是 None
+            row = conn.execute(text("SELECT s.needs_review FROM atlas_objects o JOIN atlas_sponsors s "
+                                    "ON s.name_norm = o.id_value WHERE o.object_id = :o"),
+                               {"o": brief["object_id"]}).first()
+            brief["needs_review"] = row.needs_review if row else None
         return {"nct": nct, "object_id": oid,
                 "phase": phase["value"] if phase else None, "status": status["value"] if status else None,
-                "sponsor": _org_brief(conn, sponsor["value"]["object_id"]) if sponsor else None,
+                "sponsor": brief,
                 "drugs": studies["value"] if studies else [], "claims": claims}
 
 
