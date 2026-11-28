@@ -1,4 +1,5 @@
-# 普查盘取数（M6）：从 fabric 底账重算一份快照。由 atlas-census.timer 每周日北京时间 03:00 触发。
+# 普查盘取数（M6）：从 fabric 底账重算一份快照，成功后接着重算申办方表（M7）。由 atlas-census.timer 每周日北京时间 03:00 触发。
+# 第二步前面的"-"：重算申办方失败（退出码非 0）不让整个单元失败，快照已经存好；第一步失败（含对账不过 ok 为假）第二步不跑。
 # 装法（项目经理做）：cp 到 ~/.config/systemd/user/ ，systemctl --user daemon-reload ，enable --now atlas-census.timer。
 # 和 atlas-pull 无关。
 [Unit]
@@ -10,5 +11,6 @@ Type=oneshot
 WorkingDirectory=/data/projects/atlas
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/data/projects/atlas/scripts/atlas.sh run core_engine.census pull cn_drug_trials
+ExecStart=-/data/projects/atlas/scripts/atlas.sh run core_engine.census sponsors cn_drug_trials
 TimeoutStartSec=3600
 UMask=0077
