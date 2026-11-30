@@ -1,0 +1,26 @@
+{
+  "version_rules": "s1.2026-11-30.1",
+  "name": "OptimusKG",
+  "version": "3.2",
+  "dataset_doi": "doi:10.7910/DVN/IYNGEV",
+  "license": "CC BY-NC-SA 4.0",
+  "license_note": "各原始来源的条款仍然有效，使用者自己负责遵守。学术、非商业，不对外分发。",
+  "download": {
+    "api_base": "https://dataverse.harvard.edu",
+    "proxy": "http://127.0.0.1:7890",
+    "user_agent": "Mozilla/5.0 (compatible; registry-census/1.0)",
+    "timeout_seconds": 600,
+    "base_dir": "/data/skeleton"
+  },
+  "files": ["nodes/drug.parquet", "nodes/gene.parquet", "nodes/disease.parquet", "nodes/pathway.parquet",
+            "edges/drug_gene.parquet", "edges/pathway_gene.parquet", "edges/disease_disease.parquet", "edges/drug_disease.parquet"],
+  "non_target_relations": ["enzyme", "transporter", "carrier"],
+  "expected": {
+    "nodes": {"drug": 18640, "gene": 61306, "disease": 36753, "pathway": 2805},
+    "edges": {"drug_gene": 36611, "pathway_gene": 46977, "disease_disease": 47892, "drug_disease": 70380},
+    "drug_gene_with_url": 13825,
+    "drug_gene_is_target_false": 9257,
+    "drug_gene_is_target_true": 27354,
+    "same_name_pairs_reference": 876
+  }
+}
