@@ -181,7 +181,7 @@ def test_several_drugs_in_one_cell_are_split_and_regimens_and_non_drugs_get_no_d
     assert _drug_ids("SHR-A1811+ Pyrotinib") == ["drug:dev_code:SHRA1811", "drug:name:pyrotinib"]
     assert _drug_ids("PD-1/CTLA-4 bispecific antibody") == ["drug:name:pd 1 ctla 4 bispecific antibody"]
     # 括号里不是单独药名的（I、剂量、多个词）不拆，原来的写法照旧
-    assert _drug_ids("HSK47388 tablets (I)") == ["drug:dev_code:HSK47388"] and _drug_ids("Foo (100mg)") == ["drug:name:foo 100mg"]
+    assert _drug_ids("HSK47388 tablets (I)") == ["drug:dev_code:HSK47388"] and _drug_ids("Foo (100mg)") == ["drug:name:foo"]
     # 化疗方案缩写不是一个药
     assert _drug_ids("Orelabrutinib + R-CHOP") == ["drug:name:orelabrutinib"]
     assert _drug_ids("FOLFOX regimen") == [] and _drug_ids("mFOLFOX6") == [] and _drug_ids("XELOX") == [] and _drug_ids("R-CHOP") == []
@@ -234,3 +234,26 @@ def test_brackets_that_stay_are_not_split_inside_and_a_placebo_dosage_form_is_no
     for name in ("Placebo for Upadacitinib", "HL-1186 placebo", "HDM1005 injection or placebo"):
         assert _drug_ids(name) == [], name  # 含 placebo 的一段整段不建（和以前一样）；用加号拆开的才只丢 placebo 那一段
     assert _drug_ids("HR091506 tablets + placebo of febuxostat tablets") == ["drug:dev_code:HR091506"]
+
+
+def test_cell_therapy_and_bispecific_are_not_split_on_and_and_descriptions_in_brackets_are_dropped():
+    assert _drug_ids("CD19 and CD22 targeted CAR-T cells") == ["drug:name:cd19 and cd22 targeted car t cells"]  # 整段一个药
+    assert _drug_ids("Autologous humanized anti-CD19 and anti-CD20 dual specific CAR-T Cells") == [
+        "drug:name:autologous humanized anti cd19 and anti cd20 dual specific car t cells"]
+    for name in ("anti-BCMA and CD19 CART cells", "CD19 and CD20 CAR T cells", "BCMA and GPRC5D TCR-T", "EGFR and cMET bispecific antibody",
+                 "PD-1 and CTLA-4 dual targeting antibody", "CD19 and CD22 NK cells", "T cells and something"):
+        assert len(_drug_ids(name)) == 1, name
+    assert _drug_ids("Foo + CD19 and CD22 CAR-T cells") == ["drug:name:cd19 and cd22 car t cells", "drug:name:foo"]  # 加号照拆
+    assert _drug_ids("Anlotinib and Benmelstobart") == ["drug:name:anlotinib", "drug:name:benmelstobart"]  # 普通的 and 照拆
+    assert _drug_ids("Beclometasone Dipropionate and Formoterol Inhalation Aerosol") == [
+        "drug:name:beclometasone dipropionate", "drug:name:formoterol inhalation aerosol"]  # 复方制剂拆成成分
+    assert _drug_ids("5-Fluorouracil/Leucovorin") == ["drug:name:5 fluorouracil leucovorin"]  # 斜杠不拆
+    # 括号里是说明（剂型、给药途径、剂量和单位）：丢掉，不记别名；是另一个叫法的照记
+    def aliases(name):
+        return [d.get("aliases") for d in objects.test_drugs_of({
+            "interventions": [{"type": "DRUG", "name": name}],
+            "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": [f"Drug: {name}"]}]})[0]]
+    assert aliases("Docetaxel for injection (Albumin-bound)") == [None]
+    assert aliases("Foo (oral)") == [None] and aliases("Foo (intravenous infusion)") == [None] and aliases("Foo (10 mg/kg)") == [None]
+    assert aliases("Foo (5%)") == [None] and aliases("Foo (tablets)") == [None]
+    assert aliases("Trastuzumab (Herceptin)") == [["Herceptin"]] and aliases("Foo (AK104 injection)") == [None]  # 带代号的括号不当说明丢

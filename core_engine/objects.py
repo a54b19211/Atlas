@@ -93,7 +93,8 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
             "not_codes": doc.get("not_codes", {}), "not_prefixes": doc.get("not_prefixes", {}).get("words", []),
             "mutation_genes": doc.get("mutation_genes", {}).get("words", []),
             "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", []),
-            "generic_words": doc.get("generic_words", {}).get("words", []), "no_split": doc.get("no_split", {}).get("entries", [])}
+            "generic_words": doc.get("generic_words", {}).get("words", []), "no_split": doc.get("no_split", {}).get("entries", []),
+            "no_and_words": doc.get("no_and_words", {}).get("words", []), "description_words": doc.get("description_words", {})}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -164,6 +165,42 @@ def _abbreviation(text_: str) -> bool:
     return bool(re.fullmatch(r"[A-Z]{2,6}", text_))
 
 
+SPLIT_PLUS = re.compile(r"\s*[+;]\s*|\s+(?:plus|combined\s+with)\s+", re.IGNORECASE)
+AND_RE = re.compile(r"\s+and\s+", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4)
+def _words_regex(words: tuple[str, ...]) -> re.Pattern | None:
+    """一组词（不分大小写、整词；词里的空格也认连字符或没有）。"""
+    if not words:
+        return None
+    alts = "|".join(re.escape(w).replace(r"\ ", r"[\s\-]?") for w in sorted(words, key=len, reverse=True))
+    return re.compile(r"(?<![A-Za-z0-9])(?:" + alts + r")(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _split_parts(s: str, words: dict):
+    """先按加号、分号、plus、combined with 拆；每一段里再按 and 拆，但段里有 CAR-T、T cells、bispecific、dual 这类词的
+    （细胞疗法、双抗，名字里的 and 是它自己的一部分）不按 and 拆，整段算一个药。"""
+    noand = _words_regex(tuple(words.get("no_and_words", [])))
+    for piece in SPLIT_PLUS.split(s):
+        if noand and noand.search(piece):
+            yield piece
+        else:
+            yield from AND_RE.split(piece)
+
+
+def _is_description(inner: str, words: dict) -> bool:
+    """括号里是说明、不是另一个叫法：有剂型词（和 M52 同一张表）、给药途径、剂量或单位。带研发代号的不算说明。"""
+    desc = words.get("description_words") or {}
+    if find_dev_codes(inner, words):
+        return False
+    phrases = _phrase_regex(list(desc.get("forms", [])) + list(desc.get("routes", [])))
+    if phrases and phrases.search(normalize_name(inner)):
+        return True
+    pattern = desc.get("dose_pattern")
+    return bool(pattern and re.search(pattern, inner, re.IGNORECASE))
+
+
 def split_with_aliases(name: str, words: dict | None = None) -> list[tuple[str, list[str]]]:
     """一格里写了几个药的拆开（M10 补丁）→ [(这一段, 括号里的另一个叫法)]。
     按加号、分号、and、plus、combined with 拆；斜杠不拆（PD-1/CTLA-4 是一个药）；没有字母的段（7+3 里的 7）丢掉。
@@ -185,6 +222,9 @@ def split_with_aliases(name: str, words: dict | None = None) -> list[tuple[str, 
 
         def take(m):
             nonlocal changed
+            if _is_description(m.group(1), words):  # 括号里是说明（剂型、给药途径、剂量和单位）：丢掉，不记别名
+                changed = True
+                return " "
             parts = [p.strip() for p in SPLIT_RE.split(m.group(1)) if p.strip()]
             if not parts or not all(_abbreviation(p) or (_single_token(p) and not find_dev_codes(p, words)) for p in parts):
                 return m.group(0)
@@ -207,7 +247,7 @@ def split_with_aliases(name: str, words: dict | None = None) -> list[tuple[str, 
 
     s = PAREN_RE.sub(mask, s)
     out: list[tuple[str, list[str]]] = []
-    for part in SPLIT_RE.split(s):
+    for part in _split_parts(s, words):
         aliases = [a for i in re.findall(r"zzal(\d+)zz", part) for a in alias_groups[int(i)]]
         text_ = re.sub(r"zzal\d+zz", " ", part)
         text_ = re.sub(r"zzpr(\d+)zz", lambda m: kept[int(m.group(1))], text_)
