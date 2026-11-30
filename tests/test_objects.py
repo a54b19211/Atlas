@@ -311,3 +311,13 @@ def test_cn_codes_only_apply_to_chinese_drug_names():
     # 没有汉字的药名：三张表和下划线规则都不起作用，结果和以前一样
     assert codes("anti OX40 K30 EV71") == ["OX40", "K30", "EV71"] and codes("RY_SW01") == ["SW01"]
     assert codes("N01 type") == ["N01"] and codes("Povidone K30 impurity") == ["K30"]
+
+
+def test_cn_codes_second_round_12_01():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    assert codes("重组人源抗狂犬病毒单抗NM57S/NC08注射液组合制剂") == ["NM57S", "NC08"]  # 单抗的"抗"不挡
+    assert codes("抗OX40单抗注射液") == [] and codes("重组人nsIL12溶瘤腺病毒注射液") == []  # 抗 OX40 和 重组人 照旧挡
+    assert objects.find_dev_codes("Senl_B19自体T细胞注射液") == [("SENLB19", "Senl_B19")]  # 下划线前半截不论大小写都接上
+    assert codes("人细小病毒B19核酸检测") == [] and codes("人细小病毒（B19）注射液") == []   # 单独的 B19 照旧挡
+    assert codes("肉毒毒素参比品NT101") == [] and codes("重组人FGF21-Fc融合蛋白") == [] and codes("基因修饰BCL11A增强子") == []
+    assert codes("Senl_B19") == ["B19"]                                           # 没有汉字：照旧

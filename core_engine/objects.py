@@ -128,7 +128,9 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
     if cn:
         if any(w in s for w in cn.get("skip_names", [])):  # 杂质、对照品、试剂盒这类不是药：整条不抽
             return []
-        found = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", "-", s)  # 下划线按连字符处理（等长替换，位置不变）
+        # 下划线按连字符处理（等长替换，位置不变）；下划线前面的字母一并改大写，Senl_B19 才接得上（SENLB19）
+        found = re.sub(r"([A-Za-z]+)_(?=[A-Za-z0-9])", lambda m: m.group(1).upper() + "-", s)
+        found = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", "-", found)
     cn_not = {x.upper() for x in (cn or {}).get("not_codes", [])}
     not_letters = {x.upper() for x in words.get("not_codes", {}).get("letters", [])}
     not_fragments = {x.upper() for x in words.get("not_codes", {}).get("fragments", [])}
@@ -145,7 +147,10 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
         code = re.sub(r"[-_ ]", "", text_).upper()
         if cn:
             start = m.end() - len(text_)
-            if code in cn_not or any(s[:start].rstrip().endswith(w) for w in cn.get("before", []))                     or any(s[m.end():].lstrip().startswith(w) for w in cn.get("after", [])):
+            pre = s[:start].rstrip()
+            if any(pre.endswith(x) for x in cn.get("before_except", [])):  # 单抗的"抗"不是"抗 OX40"的抗
+                pre = ""
+            if code in cn_not or any(pre.endswith(w) for w in cn.get("before", []))                     or any(s[m.end():].lstrip().startswith(w) for w in cn.get("after", [])):
                 continue
         letters = re.match(r"[A-Z]*", code).group(0)  # 数字前面的字母部分（SHR-A1811 是 SHRA）
         if code in not_fragments or letters in not_letters:  # 不是代号的表（drug_words.json 的 not_codes）：退回按名称认
