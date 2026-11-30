@@ -133,12 +133,12 @@ def member_from_item(item: dict) -> dict:
 
 
 # ── 取数：fabric 和官方接口 ────────────────────────────────────────────
-def iter_fabric_records(cutoff: str, client: httpx.Client | None = None, sleep=time.sleep):
-    """顺序翻 fabric 的 /api/fabric/records（clinicaltrials 现行版本），逐条交出版本条目；一页失败重试 3 次。"""
+def iter_fabric_records(cutoff: str, client: httpx.Client | None = None, sleep=time.sleep, source_id: str = "clinicaltrials"):
+    """顺序翻 fabric 的 /api/fabric/records（默认 clinicaltrials 现行版本；M45 传 cde_xxgk），逐条交出版本条目；一页失败重试 3 次。"""
     own = client is None
     client = client or httpx.Client(base_url=APP.FABRIC_API_URL, timeout=60,
                                     headers={"Authorization": f"Bearer {APP.FABRIC_READ_TOKEN}"})
-    params = {"source_id": "clinicaltrials", "is_demo": "false", "mode": "current", "limit": PAGE_LIMIT,
+    params = {"source_id": source_id, "is_demo": "false", "mode": "current", "limit": PAGE_LIMIT,
               "cutoff": cutoff}
     try:
         pages = 0
