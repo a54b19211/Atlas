@@ -1,9 +1,11 @@
 """对象和说法的接口（S1）。写（sync-trials、sync-applications）要管理员口令；读和其他只读路由一样不要口令（内网）。"""
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
-from core_engine import applications, objects
+from core_engine import applications, objects, programs
 
 router = APIRouter(prefix="/api/objects", tags=["objects"])
 
@@ -32,6 +34,19 @@ def trial(nct: str):
     if not out:
         raise HTTPException(404, "没有这个试验")
     return out
+
+
+@router.get("/trials/{nct}/first-phase3")
+def first_phase3(nct: str):
+    """M11-R6：药 × 适应症"疑似首个三期"。30 天内有说法就返回它，没有就现查（会联网问官方登记库、追加一条说法）。"""
+    if not re.fullmatch(r"NCT\d{8}", nct.strip().upper()):
+        raise HTTPException(422, "登记号格式不对")
+    try:
+        return programs.first_phase3_of(nct)
+    except programs.NoSuchTrial:
+        raise HTTPException(404, "没有这个试验")
+    except programs.OfficialUnreachable:
+        raise HTTPException(502, "official_unreachable")
 
 
 @router.get("/applications")

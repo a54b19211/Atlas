@@ -1,0 +1,12 @@
+{
+  "version": "p1.2026-11-30.1",
+  "description": "药 × 适应症疑似首个三期（M11）。人写，改了升版本。官方接口的地址、代理、User-Agent 读 ontology/census.json 的 official 一段。",
+  "phase": "PHASE3",
+  "cache_days": 30,
+  "interval_seconds": 1,
+  "retries": 3,
+  "retry_wait_seconds": 2,
+  "max_combos": 40,
+  "count_fields": "NCTId",
+  "stop_after_failures": 5
+}
