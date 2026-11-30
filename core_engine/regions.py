@@ -48,7 +48,7 @@ def load_regions(path: Path = REGIONS_FILE) -> dict:
         problems.append(f"省级要 33 个，实际 {len(raw['provinces'])}")
     if len(cities) != len(raw["cities"]):
         problems.append("城市代码有重复")
-    if sum(c["province"] == "320000" and c.get("level") != "county" for c in raw["cities"]) != 13:
+    if sum(c["province"] == "320000" and c.get("level") not in ("county", "district") for c in raw["cities"]) != 13:
         problems.append("江苏要 13 个设区市")
     for c in raw["cities"]:
         if c["province"] not in provinces or not c["code"].startswith(c["province"][:2]):

@@ -22,7 +22,10 @@ def judge(name):
 def test_regions_file_is_valid_and_ambiguous_names_are_found_by_program():
     reg = regions.load_regions()
     assert len(reg["provinces"]) == 33 and sum(1 for c in reg["cities"].values() if c["province"] == "320000"
-                                              and c.get("level") != "county") == 13
+                                              and c.get("level") not in ("county", "district")) == 13
+    assert sum(1 for c in reg["cities"].values() if c.get("level") == "county") == 21   # 江苏县级市 21 个（海门已撤市设区）
+    assert reg["cities"]["320685"]["zh"] == "海安" and reg["cities"]["320614"]["province"] == "320000"
+    assert reg["cities"]["532800"]["en"] == ["Xishuangbanna"] and reg["cities"]["632500"]["zh"] == "海南藏族自治州"
     assert {"suzhou", "taizhou", "fuzhou", "yichun", "yulin"} <= set(reg["ambiguous"])
     assert reg["defaults"] == {"suzhou": "320500"}  # 只有 Suzhou 设默认
     assert "710000" not in reg["provinces"] and not any("taiwan" in p["en"] for p in reg["raw"]["provinces"])
