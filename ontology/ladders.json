@@ -1,0 +1,15 @@
+{
+  "version": "l1.2026-11-30.1",
+  "ladders": {
+    "trial": ["登记", "开始招募", "入组完成", "主要完成", "公布结果"],
+    "drug_indication": ["进入临床", "进二期", "进三期", "递交上市申请", "获批"],
+    "application": ["受理", "审评中", "批准或不批准", "临床试验申请：默示许可"],
+    "licensing_deal": ["签约", "生效", "首付款", "里程碑", "终止"]
+  },
+  "trial_primary_completion": {
+    "open_statuses": ["NOT_YET_RECRUITING", "RECRUITING", "ENROLLING_BY_INVITATION"],
+    "followup_statuses": ["ACTIVE_NOT_RECRUITING"],
+    "overdue_days": 180,
+    "upcoming_days": 28
+  }
+}
