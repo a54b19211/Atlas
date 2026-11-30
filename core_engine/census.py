@@ -479,7 +479,8 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
     with engine.connect() as conn:
         reviewed = {r.name_norm for r in conn.execute(text(
             "SELECT name_norm FROM atlas_sponsors WHERE reviewed_at IS NOT NULL LIMIT 100000"))}
-    again = [r for r in rows if r["country"] == "unknown" and r["lead_class"] != "INDUSTRY"
+    # 类别为空的名不知道是不是企业，按企业对待，不走这条（11-30 裁定）
+    again = [r for r in rows if r["country"] == "unknown" and r["lead_class"] not in (None, "", "INDUSTRY")
              and r["cn_site_trials"] > 0 and r["name_norm"] not in reviewed]
     site_answers, asked_sites = resolve_countries(
         engine, {r["name_norm"]: r["name"] for r in again}, ask, table="atlas_org_country_sites_cache",
@@ -498,7 +499,10 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
             "model_failed": asked["failed"], "model_seconds": asked["seconds"],
             "asked_sites": asked_sites["asked"], "sites_failed": asked_sites["failed"],
             "sites_seconds": asked_sites["seconds"],
-            "china": sum(r["country"] in CN_CODES for r in rows), "needs_review": sum(r["needs_review"] for r in rows),
+            "china": sum(r["country"] in CN_CODES for r in rows),
+            # needs_review＝表里实际为真的个数；reviewed_not_flagged＝按规则该标、但已有复核结论所以不标的个数
+            "needs_review": sum(r["needs_review"] and r["name_norm"] not in reviewed for r in rows),
+            "reviewed_not_flagged": sum(r["needs_review"] and r["name_norm"] in reviewed for r in rows),
             "sample": str(sample), "sample_rows": sample_rows, "seconds": round(time.time() - started, 1)}
 
 

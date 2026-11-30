@@ -2,6 +2,7 @@
 
 数据库是临时测试库 atlas_test_<随机>（同 test_objects_reset.py，真库一行不碰；V019、V020、V021 依次建）；模型是替身，不联网。"""
 import csv
+import json
 from pathlib import Path
 
 import pytest
@@ -101,7 +102,7 @@ class Model:
     """替身：记每个名问了几次；Gamma Co 答不出（失败）。"""
     answers = {"Alpha Pharma Co., Ltd.": "CN", "Suzhou Raymon Pharmaceuticals": "CN", "Beta Bio": "CN", "Pfizer": "US",
                "Delta Bio": "US"}
-    not_known = ("Zhang Wei", "Li Na", "Wang Fang")  # 只看名字答不知道（有理由，不算调用失败）
+    not_known = ("Zhang Wei", "Li Na", "Wang Fang", "Zhao Liu")  # 只看名字答不知道（有理由，不算调用失败）
 
     def __init__(self):
         self.calls = []
@@ -163,7 +164,8 @@ def test_review_sets_the_three_columns_clears_needs_review_adds_org_claim_and_su
     assert c == [("reviewed", "US", "公司官网 about 页")]
     assert census.review("Alpha Pharma Co., Ltd.", "CN", "年报", engine=sengine)["org_claim"] is False  # 没有 org 对象
     assert not rows_of(sengine)["Alpha Pharma Co., Ltd."].needs_review
-    census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)  # 重算后复核结论还在
+    out = census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)  # 重算后复核结论还在
+    assert out["needs_review"] == 1 and out["reviewed_not_flagged"] == 1  # 表里实际 1 个（Gamma）；Alpha 按规则该标但有复核结论
     r = rows_of(sengine)
     assert r["Beta Bio"].reviewed_country == "US" and not r["Alpha Pharma Co., Ltd."].needs_review
     with pytest.raises(LookupError):
@@ -198,7 +200,8 @@ def test_review_command_rejects_bad_arguments(capsys):
 def test_people_names_with_china_sites_are_asked_again_with_site_countries_and_new_names_are_sampled(sengine, tmp_path):
     seed(sengine)
     extra = [("NCT10000006", "Zhang Wei", "zhang wei", "OTHER", ["China"]), ("NCT10000007", "Li Na", "li na", "OTHER", ["Japan"]),
-             ("NCT10000008", "Wang Fang", "wang fang", "INDUSTRY", ["China"])]
+             ("NCT10000008", "Wang Fang", "wang fang", "INDUSTRY", ["China"]),
+             ("NCT10000011", "Zhao Liu", "zhao liu", None, ["China"])]  # 类别为空：按企业对待，不走 R10
     with sengine.begin() as conn:
         for nct, name, norm, cls, countries in extra:
             conn.execute(text("INSERT INTO atlas_census_members (pull_id, nct, lead_sponsor, lead_sponsor_norm, lead_class, countries) "
@@ -211,6 +214,7 @@ def test_people_names_with_china_sites_are_asked_again_with_site_countries_and_n
     assert (r["Zhang Wei"].country, r["Zhang Wei"].country_method, r["Zhang Wei"].needs_review) == ("CN", "model_sites", False)
     assert (r["Li Na"].country, r["Li Na"].country_method) == ("unknown", "model")          # 没有中国试验点：不再问
     assert (r["Wang Fang"].country, r["Wang Fang"].country_method, r["Wang Fang"].needs_review) == ("unknown", "model", True)  # 企业不走 R10
+    assert (r["Zhao Liu"].country, r["Zhao Liu"].country_method, r["Zhao Liu"].needs_review) == ("unknown", "model", False)  # 类别为空也不走
     with sengine.begin() as conn:  # 两种问法的缓存分开，第二次不覆盖第一次
         assert conn.execute(text("SELECT country FROM atlas_org_country_cache WHERE name_norm='zhang wei'")).scalar() == "unknown"
         assert conn.execute(text("SELECT country FROM atlas_org_country_sites_cache WHERE name_norm='zhang wei'")).scalar() == "CN"
@@ -236,3 +240,24 @@ def test_people_names_with_china_sites_are_asked_again_with_site_countries_and_n
     census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)
     sample = list(csv.DictReader((tmp_path / "sponsor-sample-2.csv").open(encoding="utf-8-sig")))
     assert "Delta Bio" not in [x["name"] for x in sample] and rows_of(sengine)["Delta Bio"].first_pull_id == 2
+
+
+def test_failures_exit_1_but_the_sponsor_table_and_sample_are_written_and_the_snapshot_is_untouched(sengine, tmp_path, monkeypatch, capsys):
+    import functools
+
+    import db.session
+
+    seed(sengine)
+    monkeypatch.setattr(db.session, "get_engine", lambda: sengine)
+    monkeypatch.setattr(census, "ask_country", Model())  # Gamma Co 答不出：算调用失败
+    monkeypatch.setattr(census, "sponsors", functools.partial(census.sponsors, out_dir=tmp_path))
+    def count(t):
+        with sengine.connect() as conn:
+            return conn.execute(text(f"SELECT count(*) FROM {t}")).scalar()
+
+    before = (count("atlas_census_pulls"), count("atlas_census_members"))
+    assert census.main(["sponsors", "cn_drug_trials"]) == 1
+    last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert last["model_failed"] == 1 and "asked_sites" in last and "sites_failed" in last and "sites_seconds" in last
+    assert count("atlas_sponsors") == 5 and (tmp_path / "sponsor-sample-1.csv").exists()  # 照样写完
+    assert (count("atlas_census_pulls"), count("atlas_census_members")) == before          # 快照不受影响
