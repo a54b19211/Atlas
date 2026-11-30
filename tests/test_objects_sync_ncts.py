@@ -96,3 +96,36 @@ def test_cli_rejects_a_bad_number_and_exits_1_when_a_trial_is_not_in_fabric(monk
     monkeypatch.setattr(objects, "sync_ncts", lambda ncts: {"synced": 1, "not_in_fabric": ["NCT06387069"], "missing": []})
     assert objects.main(["sync-ncts", "NCT06387069"]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["not_in_fabric"] == ["NCT06387069"]
+
+
+def test_old_claims_without_a_date_get_a_dated_copy_once_and_the_api_shows_the_new_fields(engine):
+    from pathlib import Path
+
+    with engine.begin() as conn:  # get_trial 要读申办方表（M7-R7）
+        conn.exec_driver_sql((Path(__file__).resolve().parents[1] / "migration" / "versions" / "V021__sponsors.sql").read_text(encoding="utf-8"))
+    item = {**VERSIONS["v1"], "source_published_at": {"value": "2024-04-26", "meaning": "registry_first_posted"},
+            "source_updated_at": {"value": "2026-11-24", "meaning": "registry_update_posted"},
+            "facts": {**VERSIONS["v1"]["facts"], "conditions": ["Foo"],
+                      "condition_mesh": [{"id": "D000001", "term": "Foo Disease"}],
+                      "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": ["Drug: SHR-1316"]}]}}
+    fetch = lambda ids: ([item], [])  # noqa: E731
+    ask = lambda name, countries: {"country": "CN", "reason": "r", "model": "m"}  # noqa: E731
+    with engine.begin() as conn:  # M10 以前存下的旧行：没有日期
+        conn.execute(text("INSERT INTO atlas_objects (object_id, kind, id_scheme, id_value) VALUES "
+                          "('trial:nct:NCT00000001', 'trial', 'nct', 'NCT00000001')"))
+        conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method) VALUES "
+                          "('trial:nct:NCT00000001', 'trial.status', '\"RECRUITING\"', 'registry')"))
+    first = objects.sync_trials(["v1"], engine=engine, fetch=fetch, ask=ask)
+    again = objects.sync_trials(["v1"], engine=engine, fetch=fetch, ask=ask)
+    assert first["items"][0]["claims_added"] > 0 and again["items"][0]["claims_added"] == 0  # 补过日期以后不再追加
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT predicate, source_date, event_date FROM atlas_claims WHERE subject_id='trial:nct:NCT00000001' "
+                                 "AND predicate IN ('trial.status', 'trial.first_posted') ORDER BY claim_id")).all()
+        model = conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate='org.country' AND source_date IS NOT NULL")).scalar()
+        kinds = sorted(conn.execute(text("SELECT kind FROM atlas_objects WHERE kind IN ('condition') ")).scalars())
+    assert [r.predicate for r in rows] == ["trial.status", "trial.status", "trial.first_posted"]  # 旧行还在，补了一行带日期的
+    assert rows[0].source_date is None and str(rows[1].source_date) == "2026-11-24" and str(rows[2].event_date) == "2024-04-26"
+    assert model == 0 and kinds == ["condition"]  # 模型判的国家没有日期
+    t = objects.get_trial("NCT00000001", engine=engine)
+    assert [d["object_id"] for d in t["test_drugs"]] == ["drug:dev_code:SHR1316"]
+    assert [c["object_id"] for c in t["conditions"]] == ["condition:mesh:D000001"] and t["first_posted"] == "2024-04-26"

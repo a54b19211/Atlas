@@ -16,6 +16,7 @@ import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 from loguru import logger
@@ -56,8 +57,102 @@ def object_id(kind: str, scheme: str, value: str) -> str:
 
 
 def same_claim(latest: dict | None, new: dict) -> bool:
-    """最新一条和要加的值、方法都一样，就不追加（版本号不同不算变化）。"""
-    return bool(latest) and latest["value"] == new["value"] and latest["method"] == new["method"]
+    """最新一条和要加的值、方法都一样，就不追加（版本号不同不算变化）。
+    M10-R2：要加的说法带 source_date 时，最新一条也已有 source_date 才算一样；最新一条没有，就追加一条带日期的。
+    要加的说法本身没有日期（模型判的、人工复核的）沿用原规则。"""
+    if not latest or latest["value"] != new["value"] or latest["method"] != new["method"]:
+        return False
+    return new.get("source_date") is None or latest.get("source_date") is not None
+
+
+# ── 药名：研发代号和通用名清洗（M10-R4、R5）──────────────────────────────
+DRUG_WORDS_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_words.json"
+TEST_DRUG_TYPES = {"DRUG", "BIOLOGICAL", "GENETIC"}
+# 1–6 个字母，可带连字符或空格，（中间可夹一个字母，像 SHR-A1811），接 2–7 位数字，可带短后缀；前后不能紧挨字母数字，前面也不能紧挨连字符
+DEV_CODE_FRAGMENT = re.compile(
+    r"(?<![A-Za-z0-9-])[A-Za-z]{1,6}[- ]?[A-Za-z]?\d{2,7}(?:[- ]\d{1,4})?[A-Za-z]?(?![A-Za-z0-9])")
+
+
+def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
+    """读 ontology/drug_words.json：{version, tail_words, tail_patterns}（G2：词表不写死在代码里）。"""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"]}
+
+
+def _tail_regex(words: dict) -> re.Pattern:
+    alts = [re.escape(w) for w in sorted(words["tail_words"], key=len, reverse=True)] + list(words["tail_patterns"])
+    return re.compile(r"(?:^|\s)(?:" + "|".join(alts) + r")$")
+
+
+def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]]:
+    """名称里的研发代号：[(去掉连字符和空格的大写代号, 名称里的写法)]，按出现顺序、去重。
+    先把"dose 加数字"这类尾词模式去掉再找，免得 Dose 10 被当成代号。"""
+    words = words or load_drug_words()
+    s = unicodedata.normalize("NFKC", name or "")
+    for pat in words["tail_patterns"]:
+        s = re.sub(r"(?i)(?<![A-Za-z0-9])(?:" + pat + r")(?![A-Za-z0-9])", " ", s)
+    out: dict[str, str] = {}
+    for m in DEV_CODE_FRAGMENT.finditer(s):
+        out.setdefault(re.sub(r"[- ]", "", m.group(0)).upper(), m.group(0))
+    return list(out.items())
+
+
+def clean_generic_name(name: str, words: dict | None = None) -> str:
+    """没有代号的药：规范化名，再去掉结尾的尾词（可连续去几个）；去光了返回空串。"""
+    words = words or load_drug_words()
+    tail, s = _tail_regex(words), normalize_name(name)
+    while True:
+        t = tail.sub("", s).strip()
+        if t == s or not t:
+            return s if t == s else ""
+        s = t
+
+
+def test_drugs_of(facts: dict, words: dict | None = None) -> tuple[list[dict], bool]:
+    """试验组药（M10-R3）：(药对象列表, arm_unknown)。
+    取 type 为 EXPERIMENTAL 的臂的 interventionNames（形如 `Drug: HMPL-306 Regimen`），去掉冒号前的类型；只留干预类型为
+    DRUG、BIOLOGICAL、GENETIC 的（类型先按 facts.interventions 里同名的那项，没有就看冒号前的）；名称含 placebo 的去掉。
+    没有 EXPERIMENTAL 臂：退回全部这三类干预，arm_unknown 为真。名称里有研发代号按 dev_code 认（一个名称几个代号就几个药），
+    没有按清洗后的通用名认。"""
+    words = words or load_drug_words()
+    ivs = [iv or {} for iv in facts.get("interventions") or []]
+    type_of = {iv.get("name"): str(iv.get("type") or "").upper() for iv in ivs if iv.get("name")}
+    names, arm_unknown = [], False
+    arms = [a or {} for a in facts.get("arm_groups") or [] if (a or {}).get("type") == "EXPERIMENTAL"]
+    if arms:
+        for arm in arms:
+            for full in arm.get("interventionNames") or []:
+                prefix, _, rest = full.partition(":")
+                name = (rest if _ else full).strip()
+                kind = type_of.get(name) or (prefix.strip().upper() if _ else "")
+                if kind in TEST_DRUG_TYPES:
+                    names.append(name)
+    else:
+        arm_unknown = True
+        names = [iv["name"] for iv in ivs if iv.get("name") and str(iv.get("type") or "").upper() in TEST_DRUG_TYPES]
+    drugs: dict[str, dict] = {}
+    for name in names:
+        if "placebo" in name.lower():
+            continue
+        codes = find_dev_codes(name, words)
+        if codes:
+            for code, fragment in codes:
+                oid = object_id("drug", "dev_code", code)
+                drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "dev_code", "id_value": code,
+                                       "name": name if len(codes) == 1 else fragment})
+            continue
+        generic = clean_generic_name(name, words)
+        if generic:
+            oid = object_id("drug", "name", generic)
+            drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "name", "id_value": generic,
+                                   "name": name})
+    return sorted(drugs.values(), key=lambda d: d["object_id"]), arm_unknown
+
+
+def _day(value) -> str | None:
+    """YYYY-MM-DD 的日期文本；不是日期返回 None。"""
+    s = str(value or "")[:10]
+    return s if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else None
 
 
 # ── 一个版本 → 对象和说法（纯函数，不连库） ──────────────────────────────
@@ -109,10 +204,37 @@ def trial_plan(item: dict) -> dict | None:
     countries = sorted({loc.get("country") for loc in facts.get("locations") or [] if (loc or {}).get("country")})
     # M7-R2：试验点国家，值是排序去重的国家名列表，没有试验点是空列表
     claims.append({"predicate": "trial.site_countries", "value": countries, "quote": ", ".join(countries)})
+
+    extra = []  # M10：试验组药对象、适应症对象（和 trial.studies 的药对象一起建，已有的不动）
+    test_drugs, arm_unknown = test_drugs_of(facts)  # M10-R3 到 R5
+    extra += test_drugs
+    claims.append({"predicate": "trial.test_drugs",
+                   "value": {"drugs": [{"object_id": d["object_id"], "name": d["name"]} for d in test_drugs],
+                             "arm_unknown": arm_unknown},
+                   "quote": "; ".join(d["name"] for d in test_drugs)})
+    conditions = {}  # M10-R6：适应症对象来自 facts.condition_mesh（每项 {id, term}）
+    for m in facts.get("condition_mesh") or []:
+        mid, term = str((m or {}).get("id") or "").strip(), str((m or {}).get("term") or "").strip()
+        if mid:
+            oid = object_id("condition", "mesh", mid)
+            conditions.setdefault(oid, {"object_id": oid, "kind": "condition", "id_scheme": "mesh", "id_value": mid,
+                                        "name": term})
+    extra += conditions.values()
+    # 没有 MeSH 号：值是空列表，登记库原来写的适应症文字记在 quote 里
+    text_conditions = "; ".join(str(c) for c in facts.get("conditions") or [])
+    claims.append({"predicate": "trial.conditions",
+                   "value": [{"object_id": c["object_id"], "term": c["name"]} for c in conditions.values()],
+                   "quote": "; ".join(c["name"] for c in conditions.values()) if conditions else text_conditions})
+    published = item.get("source_published_at") or {}  # M10-R7：首次公布日
+    posted = _day(published.get("value"))
+    if posted and published.get("meaning", "registry_first_posted") == "registry_first_posted":
+        claims.append({"predicate": "trial.first_posted", "value": posted, "quote": posted, "event_date": posted})
+
+    source_date = _day((item.get("source_updated_at") or {}).get("value"))  # M10-R1：登记更新公布日
     for c in claims:
-        c.update(subject_id=trial["object_id"], method="registry", version_id=vid)
+        c.update(subject_id=trial["object_id"], method="registry", version_id=vid, source_date=source_date)
     return {"version_id": vid, "nct": nct, "trial": trial, "org": org, "drugs": list(drugs.values()),
-            "claims": claims, "countries": countries}
+            "extra": extra, "claims": claims, "countries": countries}
 
 
 # ── fabric 和模型 ─────────────────────────────────────────────────────
@@ -166,7 +288,7 @@ def _upsert_object(conn, obj: dict):
 
 
 def _latest(conn, subject_id: str, predicate: str) -> dict | None:
-    row = conn.execute(text("SELECT value, method FROM atlas_claims WHERE subject_id=:s AND predicate=:p "
+    row = conn.execute(text("SELECT value, method, source_date FROM atlas_claims WHERE subject_id=:s AND predicate=:p "
                             "ORDER BY claim_id DESC LIMIT 1"), {"s": subject_id, "p": predicate}).mappings().first()
     return dict(row) if row else None
 
@@ -174,9 +296,10 @@ def _latest(conn, subject_id: str, predicate: str) -> dict | None:
 def append_claim(conn, claim: dict) -> bool:
     if same_claim(_latest(conn, claim["subject_id"], claim["predicate"]), claim):
         return False
-    conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id, quote) "
-                      "VALUES (:subject_id, :predicate, CAST(:value AS jsonb), :method, :version_id, :quote)"),
-                 {**claim, "value": json.dumps(claim["value"], ensure_ascii=False)})
+    conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id, quote, event_date, "
+                      "source_date) VALUES (:subject_id, :predicate, CAST(:value AS jsonb), :method, :version_id, :quote, "
+                      "CAST(:event_date AS date), CAST(:source_date AS date))"),
+                 {"event_date": None, "source_date": None, **claim, "value": json.dumps(claim["value"], ensure_ascii=False)})
     return True
 
 
@@ -218,7 +341,7 @@ def sync_trials(version_ids: list[str], engine=None, fetch=fetch_versions, ask=a
                          {"n": norm, **a})
             cached[norm] = {"name_norm": norm, **a}
         for p in plans:
-            for obj in [p["trial"], p["org"], *p["drugs"]]:
+            for obj in [p["trial"], p["org"], *p["drugs"], *p["extra"]]:
                 if obj:
                     _upsert_object(conn, obj)
             claims = list(p["claims"])
@@ -250,9 +373,12 @@ def sync_ncts(ncts: list[str], engine=None, current=fetch_current_versions, fetc
 # ── 读 ────────────────────────────────────────────────────────────────
 def _claims(conn, subject_ids: list[str], limit: int = 1000) -> list[dict]:
     rows = conn.execute(text(
-        "SELECT claim_id, subject_id, predicate, value, method, version_id, quote, created_at FROM atlas_claims "
-        "WHERE subject_id = ANY(:s) ORDER BY created_at, claim_id LIMIT :l"), {"s": subject_ids, "l": limit})
-    return [{**dict(r._mapping), "created_at": r.created_at.isoformat()} for r in rows]
+        "SELECT claim_id, subject_id, predicate, value, method, version_id, quote, event_date, source_date, created_at "
+        "FROM atlas_claims WHERE subject_id = ANY(:s) ORDER BY created_at, claim_id LIMIT :l"),
+        {"s": subject_ids, "l": limit})
+    return [{**dict(r._mapping), "created_at": r.created_at.isoformat(),
+             "event_date": r.event_date.isoformat() if r.event_date else None,
+             "source_date": r.source_date.isoformat() if r.source_date else None} for r in rows]
 
 
 def _current(claims: list[dict], predicate: str):
@@ -288,10 +414,15 @@ def get_trial(nct: str, engine=None) -> dict | None:
                                     "ON s.name_norm = o.id_value WHERE o.object_id = :o"),
                                {"o": brief["object_id"]}).first()
             brief["needs_review"] = row.needs_review if row else None
+        test_drugs, conditions = _current(claims, "trial.test_drugs"), _current(claims, "trial.conditions")
+        first_posted = _current(claims, "trial.first_posted")  # M10-R8
         return {"nct": nct, "object_id": oid,
                 "phase": phase["value"] if phase else None, "status": status["value"] if status else None,
                 "sponsor": brief,
-                "drugs": studies["value"] if studies else [], "claims": claims}
+                "drugs": studies["value"] if studies else [],
+                "test_drugs": test_drugs["value"]["drugs"] if test_drugs else [],
+                "conditions": conditions["value"] if conditions else [],
+                "first_posted": first_posted["value"] if first_posted else None, "claims": claims}
 
 
 def org_timeline(org_id: str, engine=None) -> dict | None:

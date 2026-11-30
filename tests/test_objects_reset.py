@@ -19,6 +19,7 @@ from config.settings import APP
 from core_engine import objects
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V019__objects_claims.sql"
+MIGRATION_V022 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V022__claims_dates_condition.sql"
 
 
 def psql(sql: str) -> None:
@@ -46,6 +47,7 @@ def engine():
         assert eng.url.database == name and name.startswith("atlas_test_")  # 先核库名，再动数据
         with eng.begin() as conn:
             conn.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
+            conn.exec_driver_sql(MIGRATION_V022.read_text(encoding="utf-8"))  # M10：说法表加两栏、kind 加 condition
         yield eng
     finally:
         eng.dispose()
