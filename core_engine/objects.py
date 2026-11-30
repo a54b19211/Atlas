@@ -637,6 +637,30 @@ def _org_brief(conn, org_id: str) -> dict | None:
             "country_method": country["method"] if country else None}
 
 
+DUAL_HQ_PREFIX = "中美双总部"  # M7 灌复核清单时写在 reviewed_evidence 开头
+
+
+def _apply_sponsor_table(conn, brief: dict) -> None:
+    """M13、7.0 第 17 条：申办方的国家和"是不是中国申办方"取申办方表的结论，判法调 M7-R5 的 census.is_china_sponsor，
+    不另写一遍。country 是有效国家（有复核结论用复核国家）；每试验自己那条模型说法的国家留在 country_claim。
+    申办方不在申办方表里：国家是空，不算中国（M13 裁定 9）。dual_hq：复核出处以"中美双总部"开头。"""
+    from core_engine import census
+
+    row = conn.execute(text(
+        "SELECT s.country, s.country_method, s.needs_review, s.reviewed_country, s.reviewed_evidence "
+        "FROM atlas_objects o JOIN atlas_sponsors s ON s.name_norm = o.id_value WHERE o.object_id = :o"),
+        {"o": brief["object_id"]}).first()
+    brief["country_claim"] = brief["country"]
+    if row is None:
+        brief.update(country=None, country_method=None, needs_review=None, china=False, dual_hq=False)
+        return
+    brief.update(country=row.reviewed_country or row.country,
+                 country_method="reviewed" if row.reviewed_country else row.country_method,
+                 needs_review=row.needs_review,
+                 china=census.is_china_sponsor(row.country, row.needs_review, row.reviewed_country),
+                 dual_hq=str(row.reviewed_evidence or "").startswith(DUAL_HQ_PREFIX))
+
+
 def get_trial(nct: str, engine=None) -> dict | None:
     from db.session import get_engine
 
@@ -649,11 +673,8 @@ def get_trial(nct: str, engine=None) -> dict | None:
         phase, status = _current(claims, "trial.phase"), _current(claims, "trial.status")
         sponsor, studies = _current(claims, "trial.sponsor"), _current(claims, "trial.studies")
         brief = _org_brief(conn, sponsor["value"]["object_id"]) if sponsor else None
-        if brief:  # M7-R7：申办方表里的复核标记；表里没有这个申办方就是 None
-            row = conn.execute(text("SELECT s.needs_review FROM atlas_objects o JOIN atlas_sponsors s "
-                                    "ON s.name_norm = o.id_value WHERE o.object_id = :o"),
-                               {"o": brief["object_id"]}).first()
-            brief["needs_review"] = row.needs_review if row else None
+        if brief:  # M7-R7、M13：申办方表里的结论（有效国家、待复核、是不是中国申办方、是不是中美双总部）
+            _apply_sponsor_table(conn, brief)
         test_drugs, conditions = _current(claims, "trial.test_drugs"), _current(claims, "trial.conditions")
         first_posted = _current(claims, "trial.first_posted")  # M10-R8
         return {"nct": nct, "object_id": oid,

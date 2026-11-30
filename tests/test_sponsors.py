@@ -261,3 +261,33 @@ def test_failures_exit_1_but_the_sponsor_table_and_sample_are_written_and_the_sn
     assert last["model_failed"] == 1 and "asked_sites" in last and "sites_failed" in last and "sites_seconds" in last
     assert count("atlas_sponsors") == 5 and (tmp_path / "sponsor-sample-1.csv").exists()  # 照样写完
     assert (count("atlas_census_pulls"), count("atlas_census_members")) == before          # 快照不受影响
+
+
+def test_trial_api_gives_the_effective_country_china_and_dual_hq_from_the_sponsor_table(sengine, tmp_path):
+    """M13、7.0 第 17 条：雷达只读 china / dual_hq；判法是 M7-R5（有复核用复核，再加不在待复核里）。"""
+    seed(sengine)
+    census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)
+    sponsor = lambda: objects.get_trial("NCT10000009", engine=sengine)["sponsor"]  # noqa: E731
+    s = sponsor()
+    assert (s["country"], s["china"], s["dual_hq"], s["needs_review"]) == ("CN", True, False, False)
+    census.review("beta bio", "us", "公司官网 about 页", engine=sengine)  # 模型判 CN，复核成 US
+    s = sponsor()
+    assert (s["country"], s["country_method"], s["china"], s["country_claim"]) == ("US", "reviewed", False, "US")  # 复核也追加了 org.country 说法
+    census.review("beta bio", "cn", "中美双总部；官网", engine=sengine)
+    s = sponsor()
+    assert (s["country"], s["china"], s["dual_hq"]) == ("CN", True, True)
+
+
+def test_trial_api_sponsor_not_in_the_table_has_no_country_and_is_not_china(sengine):
+    with sengine.begin() as conn:
+        for oid, kind, scheme, value in (("org:registry_name:nobody", "org", "registry_name", "nobody"),
+                                         ("trial:nct:NCT10000010", "trial", "nct", "NCT10000010")):
+            conn.execute(text("INSERT INTO atlas_objects (object_id, kind, id_scheme, id_value) VALUES (:o,:k,:s,:v)"),
+                         {"o": oid, "k": kind, "s": scheme, "v": value})
+        objects.append_claim(conn, {"subject_id": "trial:nct:NCT10000010", "predicate": "trial.sponsor", "method": "registry",
+                                    "version_id": "v", "value": {"object_id": "org:registry_name:nobody", "name": "Nobody"},
+                                    "quote": "Nobody"})
+        objects.append_claim(conn, {"subject_id": "org:registry_name:nobody", "predicate": "org.country", "method": "model",
+                                    "version_id": "v", "value": {"country": "CN", "reason": "x", "model": "m"}, "quote": ""})
+    s = objects.get_trial("NCT10000010", engine=sengine)["sponsor"]
+    assert (s["country"], s["china"], s["dual_hq"], s["needs_review"], s["country_claim"]) == (None, False, False, None, "CN")
