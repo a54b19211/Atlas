@@ -135,3 +135,30 @@ def test_dev_code_suffix_and_digit_count_rules_of_11_30_evening():
     # (e) 数字一般 2–7 位；字母部分不少于 2 个字母时放宽到 9 位；单个字母加 8 位数字不认（批准文号）
     assert codes("PF-07220060") == ["PF07220060"] and codes("JNJ-77242113") == ["JNJ77242113"]
     assert codes("H31022111") == [] and codes("H3102211") == ["H3102211"]
+
+
+def test_dev_code_with_a_space_or_hyphen_and_space_before_the_letter_is_the_same_code_and_routes_are_not_merged():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    for written in ("SHR-A1811", "SHRA1811", "SHR A1811", "SHR- A1811"):  # 四种写法同一个代号
+        assert codes(written) == ["SHRA1811"], written
+        assert codes(f"{written} for Injection") == ["SHRA1811"]
+    assert codes("TQ B3525") == ["TQB3525"]
+    # 给药方式这类前缀不并进去：IV A123 → A123（和以前一样）
+    assert codes("IV A123") == ["A123"] and codes("SC B456 injection") == ["B456"] and codes("BID A123") == ["A123"]
+    # 原有的例子照样
+    assert codes("Aspirin 100mg for 12-month") == [] and codes("Vitamin D 3000 IU") == [] and codes("and 800mg") == []
+    assert codes("BAY 86-5321") == ["BAY865321"] and codes("QL 1101") == ["QL1101"] and codes("HMPL-306 100 mg") == ["HMPL306"]
+    assert codes("anti-CD19 CAR-T cells") == [] and codes("COVID-19 Vaccine (Vero Cell), Inactivated") == []
+
+
+def test_gene_plus_mutation_is_not_a_dev_code_on_either_side_but_a_real_prefix_still_merges():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    for name in ("BRAF V600E mutation inhibitor", "KRAS G12D-EIEs", "KRAS G12V mRNA Vaccine", "EGFR L858R TKI", "EGFR T790M inhibitor",
+                 "IDH1 R132H vaccine", "BRAF-V600E inhibitor", "NRAS Q61K peptide"):
+        assert codes(name) == [], name  # 不并成 BRAFV600E，也不单取 V600E
+    assert codes("LCAR- F33S cells intravenous infusion") == ["LCARF33S"]  # LCAR 不是基因：照样并
+    assert codes("SHR- A1811+ Pyrotinib") == ["SHRA1811"] and codes("SHR-1316 plus KRAS G12C inhibitor") == ["SHR1316"]
+    drugs = lambda name: [d["object_id"] for d in objects.test_drugs_of({  # 退回按通用名处理
+        "interventions": [{"type": "DRUG", "name": name}],
+        "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": [f"Drug: {name}"]}]})[0]]
+    assert drugs("KRAS G12D-EIEs") == ["drug:name:kras g12d eies"]

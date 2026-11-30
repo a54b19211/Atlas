@@ -14,6 +14,7 @@
 import json
 import re
 import unicodedata
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,9 +75,12 @@ TEST_DRUG_TYPES = {"DRUG", "BIOLOGICAL", "GENETIC"}
 #   空格隔开：字母部分必须全大写且不少于 2 个字母（QL 1101、BAY 86-5321）；and 800mg、Vitamin D 3000 这类不算。
 # 数字部分一般 2–7 位；字母部分不少于 2 个字母时放宽到 9 位（PF-07220060、JNJ-77242113）；单个字母加 8 位数字不认（H31022111 是批准文号）。
 # 后缀只认两种：紧贴着的 1–2 个字母（TPN171H）或连字符加 1–4 位数字（NNC0487-0111）；空格后面的数字一律不算（HMPL-306 100 mg）。
+# 11-30 补：前缀和单个大写字母加数字之间隔着空格、或"连字符加空格"的，也算进代号（SHR A1811、SHR- A1811 → SHRA1811，和 SHR-A1811 一样）；
+# 但前缀是给药方式这类词的（IV A123）不并，前缀词表在 drug_words.json 的 not_prefixes，被排除时只取后面那段（A123）。
 DEV_CODE_FRAGMENT = re.compile(
     r"(?<![A-Za-z0-9-])"
     r"(?:[A-Z]{2,6}[ ]\d{2,9}"
+    r"|(?P<loose>[A-Z]{2,6})(?:-[ ]|[ ])(?P<body>[A-Z]\d{2,7})"
     r"|(?:[A-Z]{2,6}-)?(?:[A-Za-z]{2,6}\d{2,9}|[A-Za-z]\d{2,7})"
     r"|(?:[A-Za-z]{2,6}-\d{2,9}|[A-Za-z]-\d{2,7}))"
     r"(?:-\d{1,4}|[A-Za-z]{1,2})?(?![A-Za-z0-9])")
@@ -86,12 +90,20 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
     """读 ontology/drug_words.json：{version, tail_words, tail_patterns}（G2：词表不写死在代码里）。"""
     doc = json.loads(path.read_text(encoding="utf-8"))
     return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"],
-            "not_codes": doc.get("not_codes", {})}
+            "not_codes": doc.get("not_codes", {}), "not_prefixes": doc.get("not_prefixes", {}).get("words", []),
+            "mutation_genes": doc.get("mutation_genes", {}).get("words", [])}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
     alts = [re.escape(w) for w in sorted(words["tail_words"], key=len, reverse=True)] + list(words["tail_patterns"])
     return re.compile(r"(?:^|\s)(?:" + "|".join(alts) + r")$")
+
+
+@lru_cache(maxsize=4)
+def _mutation_regex(genes: tuple[str, ...]) -> re.Pattern:
+    """常见突变基因 ＋（可隔着连字符或空格）＋"一个字母、数字、一个字母"的突变写法（V600E、G12D、L858R、T790M）。"""
+    alts = "|".join(re.escape(g) for g in sorted(genes, key=len, reverse=True))
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{alts})(?:[- ]{{1,2}})?[A-Za-z]\d{{1,4}}[A-Za-z](?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]]:
@@ -101,15 +113,25 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
     s = unicodedata.normalize("NFKC", name or "")
     for pat in words["tail_patterns"]:
         s = re.sub(r"(?i)(?<![A-Za-z0-9])(?:" + pat + r")(?![A-Za-z0-9])", " ", s)
+    if words.get("mutation_genes"):  # 基因符号加突变名（BRAF V600E）不是代号：两头都不取，药名退回按通用名处理
+        s = _mutation_regex(tuple(words["mutation_genes"])).sub(" ", s)
     not_letters = {x.upper() for x in words.get("not_codes", {}).get("letters", [])}
     not_fragments = {x.upper() for x in words.get("not_codes", {}).get("fragments", [])}
+    not_prefixes = {x.upper() for x in words.get("not_prefixes", [])}
     out: dict[str, str] = {}
     for m in DEV_CODE_FRAGMENT.finditer(s):
-        code = re.sub(r"[- ]", "", m.group(0)).upper()
+        text_ = m.group(0)
+        if m.group("body"):  # 前缀加空格加字母数字：后面那段本身是 not_codes 里的（FDG F18 里的 F18），整个不当代号
+            body = m.group("body").upper()
+            if body in not_fragments or re.match(r"[A-Z]*", body).group(0) in not_letters:
+                continue
+        if m.group("loose") and m.group("loose") in not_prefixes:  # 前面是给药方式这类词：不并，只取后面那段
+            text_ = m.group("body") + text_[m.end("body") - m.start():]
+        code = re.sub(r"[- ]", "", text_).upper()
         letters = re.match(r"[A-Z]*", code).group(0)  # 数字前面的字母部分（SHR-A1811 是 SHRA）
         if code in not_fragments or letters in not_letters:  # 不是代号的表（drug_words.json 的 not_codes）：退回按名称认
             continue
-        out.setdefault(code, m.group(0))
+        out.setdefault(code, text_)
     return list(out.items())
 
 
