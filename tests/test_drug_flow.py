@@ -117,3 +117,33 @@ def test_dosage_form_words_and_salts_are_stripped_only_when_the_direct_lookup_fa
     direct = run("Trastuzumab", idx=make_index())
     assert direct["identity"]["reason"].find("去掉") < 0  # 直接对上的不退这一步
     assert drug_flow.strip_forms("Dexmedetomidine hydrochloride Microneedles", CFG, CFG["salt_words"]) == "Dexmedetomidine"
+
+
+def test_two_chembl_nodes_that_differ_only_by_anhydrous_hydrate_or_salt_are_one_drug_and_targets_are_the_union_of_nodes():
+    idx = make_index()
+    idx.skel_names["docetaxel"] = {"CHEMBL3545252", "CHEMBL92"}
+    idx.skel_name.update({"CHEMBL3545252": "DOCETAXEL", "CHEMBL92": "DOCETAXEL ANHYDROUS"})
+    r = run("Docetaxel", idx=idx)
+    a = r["identity"]["anchor"]
+    assert r["identity"]["status"] == "matched" and a["node_ids"] == ["CHEMBL3545252", "CHEMBL92"] and a["id_value"] == "CHEMBL3545252"  # 挂到不带 anhydrous 的那个，两个节点都带着
+    assert r["identity"]["merged"]["rule"] == "hydrate_or_salt" and r["identity"]["merged"]["names"] == ["DOCETAXEL", "DOCETAXEL ANHYDROUS"]
+    idx.skel_names["cabo"] = {"CHEMBL10", "CHEMBL11"}  # 两个名字不是只差这类词：仍转人工
+    idx.skel_name.update({"CHEMBL10": "CABOZANTINIB", "CHEMBL11": "CABOZANTINIB MALATE X"})
+    assert run("cabo", idx=idx)["identity"]["status"] == "human"
+    idx.skel_names["salty"] = {"CHEMBL20", "CHEMBL21", "CHEMBL22"}  # 三个节点：两个带盐、一个不带 → 并到不带的那个
+    idx.skel_name.update({"CHEMBL20": "IMATINIB", "CHEMBL21": "IMATINIB MESYLATE", "CHEMBL22": "IMATINIB HYDROCHLORIDE"})
+    assert run("salty", idx=idx)["identity"]["anchor"]["node_ids"][0] == "CHEMBL20"
+
+
+def test_dosage_form_is_recorded_on_the_identity_and_never_changes_the_name_or_the_molecule():
+    idx = make_index()
+    idx.skel_names["doxorubicin"] = {"CHEMBL53463"}
+    idx.skel_names["trastuzumab deruxtecan"] = {"CHEMBLADC"}
+    r = run("Pegylated Liposomal Doxorubicin", idx=idx)
+    assert r["identity"]["anchor"]["node_ids"] == ["CHEMBL53463"] and r["identity"]["dosage_form"] == ["pegylated liposomal"]
+    assert r["identity"]["step"] == "alias_exact" and "去掉" in r["identity"]["reason"]
+    assert drug_flow.strip_forms("Pegylated Interferon", CFG, CFG["salt_words"]) == ""  # pegylated 只在后面紧跟脂质体时才去
+    assert drug_flow.strip_forms("Filgrastim pegol", CFG, CFG["salt_words"]) == ""  # pegol 会改变分子，不收
+    assert drug_flow.strip_forms("Trastuzumab deruxtecan", CFG, CFG["salt_words"]) == ""  # 偶联药后缀不收
+    assert drug_flow.strip_forms_detail("Mitoxantrone Hydrochloride Liposome", CFG, CFG["salt_words"]) == ("Mitoxantrone", ["liposome"], ["hydrochloride"])
+    assert not {"vedotin", "deruxtecan", "pegol", "pegylated", "lutetium"} & set(CFG["form_tail_words"] + CFG["form_head_words"] + CFG["salt_words"])

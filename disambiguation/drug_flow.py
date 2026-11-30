@@ -37,6 +37,7 @@ class DrugIndex:
     skel_compact: dict = field(default_factory=dict)    # 代号紧凑写法 -> {节点编号}
     skel_ids: dict = field(default_factory=dict)        # 大写编号（DB00072、CHEMBL…）-> 节点编号
     skel_type: dict = field(default_factory=dict)       # 节点编号 -> 骨架药类型
+    skel_name: dict = field(default_factory=dict)       # 节点编号 -> 节点名字
     pairs: dict = field(default_factory=dict)           # 节点编号 -> (主节点, [两个节点])  同名对 paired
     ncit_names: dict = field(default_factory=dict)      # 名字 -> {NCI 编号}
     ncit_compact: dict = field(default_factory=dict)
@@ -135,22 +136,37 @@ def strong_hits(idx: DrugIndex, raw_names: list[str], codes: list[str]) -> list[
     return hits
 
 
-def strip_forms(name: str, cfg: dict, salts: list[str] | None = None) -> str:
-    """去掉名字结尾的剂型词（liposome、capsule、controlled-release tablets……，词表在 drug_identity.json 的 form_tail_words）和括号里的内容；
-    salts 不空时再去掉盐的后缀词。去不动或去光了返回空串。只在直接对不上时才退这一步。"""
+def strip_forms_detail(name: str, cfg: dict, salts: list[str] | None = None) -> tuple[str, list[str], list[str]]:
+    """去掉名字开头、结尾的剂型词（词表在 drug_identity.json：form_head_words、form_tail_words，只收纯剂型的词）和括号里的内容；
+    salts 不空时再去掉结尾的盐的后缀词。返回 (去后的名字, 去掉的剂型词, 去掉的盐词)。去不动或去光了名字返回空串。只在直接对不上时才退这一步。"""
     s = unicodedata.normalize("NFKC", name or "")
     s = re.sub(r"\s*\([^)]*\)", "", s)
-    words = sorted(cfg.get("form_tail_words", []), key=len, reverse=True) + list(salts or [])
-    if not words:
-        return ""
-    tail = re.compile(r"(?:^|[\s,-])(?:" + "|".join(re.escape(w) for w in words) + r")$", re.I)
+    forms, salt_out = [], []
+    head = sorted(cfg.get("form_head_words", []), key=len, reverse=True)
+    tailw = sorted(cfg.get("form_tail_words", []), key=len, reverse=True)
+    saltw = sorted(salts or [], key=len, reverse=True)
     out = s.strip()
-    while True:
-        m = tail.search(out)
-        if not m or not out[:m.start()].strip():
-            break
-        out = out[:m.start()].strip()
-    return out if out and out.lower() != (name or "").strip().lower() else ""
+    if head:
+        m = re.match(r"(?:" + "|".join(re.escape(w) for w in head) + r")[\s-]+", out, re.I)
+        if m and out[m.end():].strip():
+            forms.append(m.group(0).strip(" -").lower())
+            out = out[m.end():].strip()
+    words = tailw + saltw
+    if words:
+        tail = re.compile(r"(?:^|[\s,-])(" + "|".join(re.escape(w) for w in words) + r")$", re.I)
+        while True:
+            m = tail.search(out)
+            if not m or not out[:m.start()].strip():
+                break
+            w = m.group(1).lower()
+            (salt_out if w in {x.lower() for x in saltw} else forms).append(w)
+            out = out[:m.start()].strip()
+    changed = out and out.lower() != (name or "").strip().lower()
+    return (out if changed else ""), forms, salt_out
+
+
+def strip_forms(name: str, cfg: dict, salts: list[str] | None = None) -> str:
+    return strip_forms_detail(name, cfg, salts)[0]
 
 
 # ── 第 2 步 别名精确 ──────────────────────────────────────────────────
@@ -210,21 +226,35 @@ def check_hit(idx: DrugIndex, hit: dict, ctx: dict, cfg: dict) -> tuple[bool, di
     return not reasons, checks, "；".join(reasons)
 
 
-def _merge_rxnorm(allhits: list[dict], keys: set[str]) -> set[str]:
-    """骨架里同一个药常有两个节点：一个 ChEMBL 编号的，一个 RxNorm 成分节点（Paclitaxel 的 CHEMBL428647 和 RXNORM:56946）。
-    M51 的同名对只配 DrugBank 和 ChEMBL，RxNorm 没配。这里：恰好一个 ChEMBL 锚点、其余全是 RxNorm 锚点时，算一个药，
-    RxNorm 节点并进主锚点的 node_ids；有两个以上 ChEMBL 节点的仍然是歧义（转人工）。"""
+def _merge_same_drug(allhits: list[dict], keys: set[str], idx: DrugIndex, cfg: dict) -> tuple[set[str], dict | None]:
+    """骨架里同一个药的几个节点算一个药（产品 11-30 夜裁定第 1、3 条），来路记在 identity.merged 里：
+    1. rxnorm_ingredient：恰好一个 ChEMBL 节点加若干个同名 RxNorm 成分节点，挂到 ChEMBL 那个节点上（Paclitaxel 的 CHEMBL428647 和 RXNORM:56946）。
+    2. hydrate_or_salt：两个以上 ChEMBL 节点，名字去掉 anhydrous、hydrate 这类词和盐的后缀后相同，并且恰好一个节点的名字本来就不带这些词：
+       挂到不带这些词的那个节点上，靶点取各节点的合集（node_ids 里都带着）。其余情形（有两个以上 ChEMBL 节点又不是这种）仍转人工。"""
     anchors = {h["key"]: h["anchor"] for h in allhits if h["key"] in keys}
     chembl = [k for k, a in anchors.items() if a["id_scheme"] == "chembl"]
     rx = [k for k, a in anchors.items() if a["id_scheme"] == "rxnorm"]
-    if len(chembl) == 1 and len(chembl) + len(rx) == len(keys):
-        main = anchors[chembl[0]]
-        main["node_ids"] = list(dict.fromkeys(main["node_ids"] + [n for k in rx for n in anchors[k]["node_ids"]]))
-        for h in allhits:
-            if h["key"] in rx:
-                h["key"], h["anchor"] = chembl[0], main
-        return {chembl[0]}
-    return keys
+    if not chembl or len(chembl) + len(rx) != len(keys):
+        return keys, None
+    if len(chembl) == 1:
+        main, rule = chembl[0], "rxnorm_ingredient"
+    else:
+        drop = set(cfg.get("salt_words", [])) | set(cfg.get("hydrate_words", []))
+        base = {}
+        for k in chembl:
+            n = normalize_name(idx.skel_name.get(anchors[k]["node_ids"][0]) or "")
+            base[k] = (" ".join(t for t in n.split() if t not in drop), n)
+        plain = [k for k, (b, n) in base.items() if b == n]
+        if len({b for b, _ in base.values()}) != 1 or len(plain) != 1:
+            return keys, None
+        main, rule = plain[0], "hydrate_or_salt"
+    main_a = dict(anchors[main])
+    main_a["node_ids"] = list(dict.fromkeys(main_a["node_ids"] + [n for k, a in anchors.items() if k != main for n in a["node_ids"]]))
+    for h in allhits:
+        if h["key"] in anchors:
+            h["key"], h["anchor"] = main, main_a
+    return {main}, {"rule": rule, "main": main_a["node_ids"][0], "nodes": main_a["node_ids"],
+                    "names": [idx.skel_name.get(n) or n for n in main_a["node_ids"]]}
 
 
 # ── 一个名字走完 ──────────────────────────────────────────────────────
@@ -253,15 +283,17 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     log.append(("step4_6", "向量、精排、模型：药名这条线关着" if not any(SWITCHES.values()) else "开"))
     allhits = hits + ahits
     candidates = list(cands)
+    stripped_info, merge_info = None, None
     if not any(h["ns"] in NS_ORDER for h in allhits) and not any(h["ns"] == "object" for h in allhits):
         # 直接对不上：先去剂型词（Mitoxantrone Hydrochloride Liposome → Mitoxantrone Hydrochloride），再连盐的后缀词一起去。
         # 对上的是同一个有效成分，不是同一个制剂；来路记 alias_stripped，说明里写明去掉了什么。
         for salts in (None, cfg.get("salt_words", [])):
-            stripped = [x for x in (strip_forms(n, cfg, salts) for n in raw_all) if x]
-            sn = list(dict.fromkeys(normalize_name(x) for x in stripped if normalize_name(x)))
-            extra, _ = alias_hits(idx, [n for n in sn if n not in norms], oid)
+            detail = {normalize_name(r[0]): r for r in (strip_forms_detail(n, cfg, salts) for n in raw_all) if r[0] and normalize_name(r[0])}
+            extra, _ = alias_hits(idx, [n for n in detail if n not in norms], oid)
             for h in extra:
                 h["via"] = "alias_stripped"
+                _, f, sl = detail[h["name"]]
+                stripped_info = {"dosage_form": f, "salt": sl}
             if extra:
                 allhits += extra
                 break
@@ -270,7 +302,7 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     for ns in NS_ORDER:                                          # "已核实才自动认"的门：库里的命中都是已核实的
         keys = {h["key"] for h in allhits if h["ns"] == ns and h["verified"]}
         if ns == "skeleton" and len(keys) > 1:
-            keys = _merge_rxnorm(allhits, keys)
+            keys, merge_info = _merge_same_drug(allhits, keys, idx, cfg)
         if len(keys) > 1 and chosen is None:
             ambiguous = (ns, sorted(keys))
             break
@@ -304,6 +336,10 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
         ident = _identity("matched", chosen["anchor"], step, f"{chosen['via']} 命中 {chosen['name']}" + ("（去掉了剂型词或盐的后缀词）" if stripped else ""), chosen["name"], candidates, checks)
         if also:
             ident["also"] = sorted(set(also))
+        if merge_info and chosen["ns"] == "skeleton":
+            ident["merged"] = merge_info  # 骨架里同一个药的几个节点并成一个：来路记清
+        if stripped:
+            ident["dosage_form"], ident["salt"] = stripped_info["dosage_form"], stripped_info["salt"]  # 另记剂型；对象上的原名不改
         status = STATUS_AUTO_MATCHED
         return _out(ident, "public_db", status, chosen["anchor"].get("key", ""), 0.99 if step == "strong_id" else 0.95, log,
                     step_name="step1_strong_id" if step == "strong_id" else "step2_exact_alias")

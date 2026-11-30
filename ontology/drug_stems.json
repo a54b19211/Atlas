@@ -1,0 +1,343 @@
+{
+  "version": "s1.2026-11-30.1",
+  "description": "通用名词干表（M24-R7，产品初稿 9.2 文件二；含义没对着 WHO Stem Book 逐条核，定稿前由低层级代理核）。只比通用名，代号不比；先去盐和酯的后缀词；长的词干先比。form_stems 给形式；target_stems 同时给靶点（11-30 裁定第 6 条：排在公开库之后、模型之前，边上标按词干推的；family 指向靶点写法表里的家族）；adc_second_suffixes：两个词的名字，第二个词以这些结尾记 adc（靶点在抗体那头）；radioligand_prefixes：治疗用核素开头的记 radioligand；imaging_prefixes 记 other。",
+  "salt_words": [
+    "hydrochloride",
+    "mesylate",
+    "sodium",
+    "tosylate",
+    "maleate",
+    "fumarate",
+    "succinate",
+    "phosphate",
+    "sulfate",
+    "citrate",
+    "tartrate",
+    "besylate",
+    "acetate",
+    "potassium",
+    "calcium"
+  ],
+  "form_stems": [
+    {
+      "stem": "-mab",
+      "form": "mab"
+    },
+    {
+      "stem": "-tug",
+      "form": "mab"
+    },
+    {
+      "stem": "-bart",
+      "form": "mab"
+    },
+    {
+      "stem": "-mig",
+      "form": "bispecific"
+    },
+    {
+      "stem": "-fusp",
+      "form": "protein"
+    },
+    {
+      "stem": "-cept",
+      "form": "protein"
+    },
+    {
+      "stem": "-kin",
+      "form": "protein"
+    },
+    {
+      "stem": "-ermin",
+      "form": "protein"
+    },
+    {
+      "stem": "-stim",
+      "form": "protein"
+    },
+    {
+      "stem": "-poetin",
+      "form": "protein"
+    },
+    {
+      "stem": "-cog",
+      "form": "protein"
+    },
+    {
+      "stem": "-ase",
+      "form": "protein"
+    },
+    {
+      "stem": "-somatropin",
+      "form": "protein"
+    },
+    {
+      "stem": "-tide",
+      "form": "peptide"
+    },
+    {
+      "stem": "-relix",
+      "form": "peptide"
+    },
+    {
+      "stem": "-pressin",
+      "form": "peptide"
+    },
+    {
+      "stem": "-tocin",
+      "form": "peptide"
+    },
+    {
+      "stem": "-siran",
+      "form": "sirna"
+    },
+    {
+      "stem": "-rsen",
+      "form": "aso"
+    },
+    {
+      "stem": "-meran",
+      "form": "mrna"
+    },
+    {
+      "stem": "-leucel",
+      "form": "cell_other"
+    },
+    {
+      "stem": "-cel",
+      "form": "cell_other"
+    },
+    {
+      "stem": "-parvovec",
+      "form": "gene_therapy"
+    },
+    {
+      "stem": "-vec",
+      "form": "gene_therapy"
+    },
+    {
+      "stem": "-repvec",
+      "form": "other"
+    },
+    {
+      "stem": "-tinib",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-sertib",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-ciclib",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-inostat",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-metostat",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-stat",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-vir",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-prazole",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-rubicin",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-taxel",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-platin",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-citabine",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-conazole",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-oxacin",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-cillin",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-dipine",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-olol",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-pril",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-setron",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-triptan",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-glitazone",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-grel",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-gatran",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-limus",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-domide",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-metinib",
+      "form": "small_molecule"
+    },
+    {
+      "stem": "-tecan",
+      "form": "small_molecule",
+      "single_word_only": true
+    },
+    {
+      "stem": "-zomib",
+      "form": "small_molecule"
+    }
+  ],
+  "target_stems": [
+    {
+      "stem": "-brutinib",
+      "genes": [
+        "BTK"
+      ]
+    },
+    {
+      "stem": "-citinib",
+      "family": "JAK"
+    },
+    {
+      "stem": "-rafenib",
+      "family": "RAF"
+    },
+    {
+      "stem": "-lisib",
+      "family": "PI3K"
+    },
+    {
+      "stem": "-parib",
+      "family": "PARP"
+    },
+    {
+      "stem": "-rasib",
+      "family": "RAS"
+    },
+    {
+      "stem": "-denib",
+      "family": "IDH"
+    },
+    {
+      "stem": "-degib",
+      "genes": [
+        "SMO"
+      ]
+    },
+    {
+      "stem": "-toclax",
+      "genes": [
+        "BCL2"
+      ]
+    },
+    {
+      "stem": "-gliptin",
+      "genes": [
+        "DPP4"
+      ]
+    },
+    {
+      "stem": "-gliflozin",
+      "genes": [
+        "SLC5A2"
+      ]
+    },
+    {
+      "stem": "-xaban",
+      "genes": [
+        "F10"
+      ]
+    },
+    {
+      "stem": "-sartan",
+      "genes": [
+        "AGTR1"
+      ]
+    },
+    {
+      "stem": "-vastatin",
+      "genes": [
+        "HMGCR"
+      ]
+    },
+    {
+      "stem": "-lutamide",
+      "genes": [
+        "AR"
+      ]
+    },
+    {
+      "stem": "-estrant",
+      "genes": [
+        "ESR1"
+      ]
+    }
+  ],
+  "adc_second_suffixes": [
+    "tecan",
+    "dotin",
+    "tansine",
+    "ozogamicin",
+    "tesirine",
+    "mazine",
+    "talirine"
+  ],
+  "radioligand_prefixes": [
+    "lutetium lu 177",
+    "actinium ac 225",
+    "yttrium y 90",
+    "iodine i 131",
+    "radium ra 223"
+  ],
+  "imaging_prefixes": [
+    "gallium ga 68",
+    "technetium tc 99m",
+    "fluorine f 18"
+  ]
+}

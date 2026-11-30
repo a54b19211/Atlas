@@ -1,6 +1,6 @@
 {
-  "version": "i1.2026-11-30.2",
-  "description": "药名消歧（M52）和药靶点（M24）用的规则。人写，改了就升版本。tumor_roots：肿瘤的 MeSH 根；tumor_keywords：试验没有 MeSH 编号时，用适应症原文关键词先试一道；lib_tumor_markers：公开库的分类名或定义里出现这些词，算库里说它是肿瘤类药；form_conflict：库里的形式词和登记原文里的形式词互相矛盾的几组（命中任一组算不过）；model_price：单价由项目经理填（元每百万 token）。 salt_words、form_tail_words：名字直接对不上时，先去结尾的剂型词、再连盐的后缀词一起去，再查一次（来路记 alias_stripped）。",
+  "version": "i1.2026-11-30.3",
+  "description": "药名消歧（M52）和药靶点（M24）用的规则。人写，改了就升版本。tumor_roots：肿瘤的 MeSH 根；tumor_keywords：试验没有 MeSH 编号时，用适应症原文关键词先试一道；lib_tumor_markers：公开库的分类名或定义里出现这些词，算库里说它是肿瘤类药；form_conflict：库里的形式词和登记原文里的形式词互相矛盾的几组（命中任一组算不过）；model_price：单价由项目经理填（元每百万 token）。 salt_words、form_tail_words：名字直接对不上时，先去结尾的剂型词、再连盐的后缀词一起去，再查一次（来路记 alias_stripped）。 form_head_words：名字开头的剂型词（pegylated 只在后面紧跟脂质体时才去）；form_tail_words 只收纯剂型的词，偶联药后缀（vedotin、deruxtecan）、放射性核素、pegol 都不许收；hydrate_words：骨架里两个 ChEMBL 节点只差这些词或盐的后缀时并成一个药。",
   "tumor_roots": [
     "D009369"
   ],
@@ -110,8 +110,7 @@
     "tartrate",
     "besylate",
     "acetate",
-    "bromide",
-    "pegol"
+    "bromide"
   ],
   "form_tail_words": [
     "liposome",
@@ -152,5 +151,26 @@
     "nanoparticles",
     "albumin-bound",
     "protein-bound"
+  ],
+  "form_head_words": [
+    "pegylated liposomal",
+    "pegylated liposome",
+    "liposomal",
+    "liposome",
+    "nanocrystal",
+    "albumin-bound",
+    "protein-bound"
+  ],
+  "hydrate_words": [
+    "anhydrous",
+    "hydrate",
+    "hydrated",
+    "monohydrate",
+    "dihydrate",
+    "trihydrate",
+    "tetrahydrate",
+    "pentahydrate",
+    "hemihydrate",
+    "sesquihydrate"
   ]
 }

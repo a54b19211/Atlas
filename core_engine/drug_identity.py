@@ -22,6 +22,7 @@ from core_engine.objects import append_claim, clean_generic_name, find_dev_codes
 from disambiguation.drug_flow import DrugIndex, code_of, resolve_one, tumor_of
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_identity.json"
+TOP_PAIRS = 20  # 骨架里并掉的两个 ChEMBL 节点（只差 anhydrous、hydrate、盐的后缀），按药名列前 20 对
 TOP_UNMATCHED = 50  # 关掉向量的代价：不是代号样式、又没认上的名字，按名下试验数列前 50
 
 
@@ -57,8 +58,9 @@ def load_index(conn, version_id: int | None = None) -> DrugIndex:
     if sv:
         idx.skeleton = {"name": sv["name"], "version": sv["version"], "version_id": sv["version_id"]}
         v = sv["version_id"]
-        for r in conn.execute(text("SELECT node_id, node_type, xrefs FROM atlas_skel_nodes WHERE version_id=:v AND kind='drug'"), {"v": v}):
+        for r in conn.execute(text("SELECT node_id, node_type, name, xrefs FROM atlas_skel_nodes WHERE version_id=:v AND kind='drug'"), {"v": v}):
             idx.skel_type[r.node_id] = r.node_type
+            idx.skel_name[r.node_id] = r.name
             idx.skel_ids[r.node_id.upper()] = r.node_id
             if ":" in r.node_id:
                 idx.skel_ids[r.node_id.split(":", 1)[1].upper()] = r.node_id
@@ -216,7 +218,19 @@ def summarize(res: dict[str, dict], drugs: list[dict], trials_of: dict, idx: Dru
     unmatched = sorted(((len(trials_of.get(oid, [])), name_of[oid]) for oid, r in res.items()
                         if r["identity"]["status"] in ("new", "human") and r["identity"]["anchor"].get("type") != "object"
                         and not code_of(name_of[oid], words)), reverse=True)[:TOP_UNMATCHED]
-    return {"names_total": len(res), "skeleton": kinds["skeleton"], "public_other": kinds["public_other"], "existing": kinds["existing"],
+    merged = {}
+    for oid, r in res.items():
+        m = r["identity"].get("merged")
+        if m:
+            e = merged.setdefault(m["main"], {"rule": m["rule"], "nodes": m["names"], "drugs": set(), "trials": set()})
+            e["drugs"].add(name_of[oid])
+            e["trials"].update(trials_of.get(oid, []))
+    pairs = sorted(({"rule": e["rule"], "nodes": e["nodes"], "drug_names": sorted(e["drugs"])[:3], "trials": len(e["trials"])} for e in merged.values()),
+                   key=lambda x: (x["rule"] != "hydrate_or_salt", -x["trials"], x["drug_names"][0].lower()))
+    return {"merged_nodes": {"rxnorm_ingredient": sum(1 for e in merged.values() if e["rule"] == "rxnorm_ingredient"),
+                             "hydrate_or_salt": sum(1 for e in merged.values() if e["rule"] == "hydrate_or_salt")},
+            "merged_hydrate_or_salt_top20": [x for x in pairs if x["rule"] == "hydrate_or_salt"][:TOP_PAIRS],
+            "names_total": len(res), "skeleton": kinds["skeleton"], "public_other": kinds["public_other"], "existing": kinds["existing"],
             "new": kinds["new"], "human": kinds["human"], "rejected_by_check": kinds["rejected_by_check"], "by_step": dict(by_step),
             "trials_with_skeleton_drug": len(skel_trials), "skeleton_version": idx.skeleton.get("version"),
             "non_code_unmatched": len([1 for oid, r in res.items() if r["identity"]["status"] in ("new", "human")
