@@ -1,5 +1,5 @@
 {
-  "version": "d1.2026-11-30.8",
+  "version": "d1.2026-11-30.9",
   "description": "药名词表（M10）。tail_words、tail_patterns（R5）：没有研发代号的药，按规范化名认之前，先去掉名字结尾的这些词（可连着去几个）；tail_words 是整词或短语（小写，规范化后比），tail_patterns 是正则。not_codes（R4，11-30 加）：长得像研发代号、其实不是的写法，命中的不按代号认药，退回按名称认；letters 是数字前面的字母部分（大写），fragments 是整个片段（去掉连字符和空格，大写）。人写，改了就升版本；往 not_codes 里加，要带一个真实的干预名做例子（examples）。not_prefixes（11-30 补）：代号前面隔着空格的一段大写字母，是给药方式、给药频次这类词的，不并进代号（IV A123 里的 IV），只取后面那段。mutation_genes（11-30 补）：常见的突变基因；基因符号加突变写法（一个字母、数字、一个字母，如 V600E、G12D）的，既不并成代号也不单取突变名，药名退回按通用名处理。regimens（11-30 补）：化疗方案的缩写，不是一个药，不建药对象。non_drugs（11-30 补）：放疗、手术、安慰剂、支持治疗、标准治疗这类不是药的写法（整词整句匹配），不建药对象。generic_words（11-30 补）：含 non_drugs 泛称的一段，去掉泛称和这些修饰词后剩下具体药名的留下。no_split（11-30 补）：不拆名单。",
   "tail_words": ["regimen", "injection", "for injection", "tablet", "tablets", "capsule", "capsules", "infusion", "dose", "rp3d"],
   "tail_patterns": ["dose \\d+"],
@@ -32,9 +32,9 @@
               "resection", "supportive care", "best supportive care", "standard of care", "standard treatment", "standard therapy",
               "usual care", "observation", "no treatment", "watchful waiting",
               "immunotherapy", "PD-1 inhibitor", "anti-PD-1 antibody", "PD-1 antibody", "PD-1 monoclonal antibody",
-              "immune checkpoint inhibitor", "TKI", "targeted therapy", "endocrine therapy", "chemo", "androgen deprivation therapy", "ADT",
+              "immune checkpoint inhibitor", "targeted therapy", "endocrine therapy", "androgen deprivation therapy",
               "aromatase inhibitor", "corticosteroids", "probiotics", "HAIC", "transarterial chemoembolization", "CCRT",
-              "fecal microbiota transplantation", "28 day schedule", "VEN", "Vin"],
+              "fecal microbiota transplantation", "28 day schedule"],
     "examples": {"chemoradiotherapy": "Toripalimab plus concurrent chemoradiotherapy", "placebo": "Camrelizumab + placebo"}
   },
   "generic_words": {
@@ -52,6 +52,10 @@
        "source": "https://clinicaltrials.gov/study/NCT06789796（齐鲁制药申办；登记原件里整段名字与代号同写：Iparomlimab and Tuvonralimab (QL1706)）"}
     ],
     "note": "不拆名单：名字里本来就带 and 的一个药，整段当一个药，不拆。每行写整段名字、代号、出处；以后没有出处的不许加。"
+  },
+  "non_drugs_exact": {
+    "words": ["TKI", "ADT", "chemo", "VEN", "Vin"],
+    "note": "短词和缩写：整段名字正好是它才不建药对象（EGFR-TKI Osimertinib、名字里带 AG 的真药不受影响）。non_drugs 是整词匹配、名字里含有就按泛称处理（再留下具体药名），短词放那里会误伤。"
   },
   "no_and_words": {
     "words": ["CAR-T", "CAR T", "CART", "CAR-NK", "TCR-T", "T cells", "NK cells", "bispecific", "dual", "双抗", "双靶"],

@@ -271,3 +271,17 @@ def test_the_ticked_non_drug_words_regimens_and_modifiers_make_no_drug_object():
     assert _drug_ids("Irinotecan Liposome Injection combined with 5-FU/LV") == ["drug:name:irinotecan liposome"]  # 真药留下
     assert _drug_ids("Utidelone Capsule Plus Capecitabine") == ["drug:name:capecitabine", "drug:name:utidelone"]
     assert _drug_ids("Mesenchymal Stem Cells (MSCs)") == ["drug:name:mesenchymal stem cells"]
+
+
+def test_short_words_only_count_when_they_are_the_whole_segment_and_a_specific_drug_survives_a_generic_term():
+    for name in ("TKI", "tki", "ADT", "chemo", "VEN", "Vin", "AG"):  # 整段正好是它：不建
+        assert _drug_ids(name) == [], name
+    assert _drug_ids("EGFR-TKI Osimertinib") == ["drug:name:egfr tki osimertinib"]  # 名字里带着短词：不动
+    assert _drug_ids("AG-221 tablets") == ["drug:dev_code:AG221"] and _drug_ids("ADT-001 injection") == ["drug:dev_code:ADT001"]
+    assert _drug_ids("Venetoclax") == ["drug:name:venetoclax"] and _drug_ids("Vinorelbine") == ["drug:name:vinorelbine"]
+    assert _drug_ids("Enzalutamide + ADT") == ["drug:name:enzalutamide"] and _drug_ids("Carboplatin + chemo") == ["drug:name:carboplatin"]
+    # 整张"不是药"表的泛称都一样：含泛称的一段，留下具体药名，只丢泛称
+    assert _drug_ids("PD-1 inhibitor sintilimab") == ["drug:name:sintilimab"] and _drug_ids("Sintilimab PD-1 inhibitor") == ["drug:name:sintilimab"]
+    assert _drug_ids("anti-PD-1 antibody Toripalimab") == ["drug:name:toripalimab"] and _drug_ids("HAIC Tislelizumab") == ["drug:name:tislelizumab"]
+    assert _drug_ids("Immunotherapy sintilimab") == ["drug:name:sintilimab"] and _drug_ids("Probiotics Lactobacillus") == ["drug:name:lactobacillus"]
+    assert _drug_ids("PD-1 inhibitor") == []  # 没有具体药名：整段不建

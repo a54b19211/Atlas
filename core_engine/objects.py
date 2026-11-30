@@ -94,7 +94,8 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
             "mutation_genes": doc.get("mutation_genes", {}).get("words", []),
             "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", []),
             "generic_words": doc.get("generic_words", {}).get("words", []), "no_split": doc.get("no_split", {}).get("entries", []),
-            "no_and_words": doc.get("no_and_words", {}).get("words", []), "description_words": doc.get("description_words", {})}
+            "no_and_words": doc.get("no_and_words", {}).get("words", []), "description_words": doc.get("description_words", {}),
+            "non_drugs_exact": doc.get("non_drugs_exact", {}).get("words", [])}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -315,6 +316,7 @@ def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[l
     drugs: dict[str, dict] = {}
     non_drug = _phrase_regex(words.get("non_drugs", []))  # 放疗、手术、安慰剂、支持治疗、标准治疗、chemotherapy 这类：不是药
     regimens = {normalize_name(x) for x in words.get("regimens", [])}  # R-CHOP、FOLFOX 这类化疗方案缩写：不是一个药
+    exact = {normalize_name(x) for x in words.get("non_drugs_exact", [])}  # TKI、ADT、chemo 这类短词：整段正好相等才不建，名字里带着它的不动
 
     def add(oid, scheme, value, name, aliases):
         d = drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": scheme, "id_value": value, "name": name})
@@ -332,6 +334,8 @@ def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[l
                     add(object_id("drug", "name", normalize_name(entry["name"])), "name", normalize_name(entry["name"]), entry["name"], aliases)
                 continue
             norm, generic = normalize_name(name), None
+            if norm in exact:
+                continue
             if re.search(r"(?<!\S)(?:placebo|sham)(?!\S)", norm):  # 安慰剂（或它的某某药的安慰剂）整段不是试验药；Camrelizumab + placebo 拆开后只丢这一段
                 continue
             codes = find_dev_codes(name, words)
