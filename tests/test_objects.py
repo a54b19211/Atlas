@@ -124,3 +124,14 @@ def test_names_with_a_not_code_fall_back_to_the_name_rule_in_test_drugs():
     assert drugs("COVID-19 Vaccine (Vero Cell), Inactivated") == ["drug:name:covid 19 vaccine vero cell inactivated"]
     assert drugs("Vitamin D 3000 IU") == ["drug:name:vitamin d 3000 iu"]
     assert drugs("SHR-A1811 for Injection") == ["drug:dev_code:SHRA1811"]
+
+
+def test_dev_code_suffix_and_digit_count_rules_of_11_30_evening():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    # (d) 后缀只认紧贴着的 1–2 个字母，或连字符加 1–4 位数字；空格后面的数字一律不算（剂量）
+    assert codes("HMPL-306 100 mg") == ["HMPL306"] and codes("YL201 2 mg") == ["YL201"] and codes("SHR1316 20 mg") == ["SHR1316"]
+    assert codes("BAY 86-5321") == ["BAY865321"] and codes("NNC0487-0111") == ["NNC04870111"]
+    assert codes("TPN171H") == ["TPN171H"] and codes("SCTV01E") == ["SCTV01E"] and codes("ISM001-055") == ["ISM001055"]
+    # (e) 数字一般 2–7 位；字母部分不少于 2 个字母时放宽到 9 位；单个字母加 8 位数字不认（批准文号）
+    assert codes("PF-07220060") == ["PF07220060"] and codes("JNJ-77242113") == ["JNJ77242113"]
+    assert codes("H31022111") == [] and codes("H3102211") == ["H3102211"]
