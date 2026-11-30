@@ -89,10 +89,10 @@ def application_plan(item: dict, rules: dict) -> dict | None:
             claim("app.companies", list(companies), str(fields.get("企业名称") or ""), accept_date)
         if accept_date:
             claim("app.accept_date", accept_date, str(fields.get("承办日期")), accept_date)
-        for code, _ in objects.find_dev_codes(obj["name"]):  # M45-R5：只认研发代号，抽不出的不挂
+        for code, written in objects.find_dev_codes(obj["name"]):  # M45-R5：只认研发代号，抽不出的不挂
             did = objects.object_id("drug", "dev_code", code)
             drug_objects.append({"object_id": did, "kind": "drug", "id_scheme": "dev_code", "id_value": code,
-                                 "name": obj["name"]})
+                                 "name": written})  # 12-01：名字是药名里写出来的代号（保留连字符、大小写），不带剂型；整条药名在 app.drug_name
             claim("app.drug", {"object_id": did, "name": obj["name"]}, obj["name"], accept_date)
     else:
         cutoff = rules["implied_full_load_until"]

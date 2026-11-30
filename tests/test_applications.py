@@ -55,6 +55,9 @@ def test_dev_code_in_the_drug_name_points_to_the_drug_and_other_rows_are_skipped
     plan = applications.application_plan(accept(no="CXHL2600088", name="HMPL-306片"), RULES)
     assert [c["value"] for c in plan["claims"] if c["predicate"] == "app.drug"] == [{"object_id": "drug:dev_code:HMPL306", "name": "HMPL-306片"}]
     assert [d["object_id"] for d in plan["drug_objects"]] == ["drug:dev_code:HMPL306"]
+    assert [d["name"] for d in plan["drug_objects"]] == ["HMPL-306"]  # 不带剂型（12-01）
+    for raw, name in (("重组抗VEGFR2全人源单克隆抗体（JY025）注射液", "JY025"), ("AMG 436", "AMG 436")):
+        assert [d["name"] for d in applications.application_plan(accept(no="CXSL2600001", name=raw), RULES)["drug_objects"]] == [name]
     other = accept()
     other["facts"]["structured"]["category"] = "优先审评"
     assert applications.application_plan(other, RULES) is None
