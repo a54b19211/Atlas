@@ -257,3 +257,17 @@ def test_cell_therapy_and_bispecific_are_not_split_on_and_and_descriptions_in_br
     assert aliases("Foo (oral)") == [None] and aliases("Foo (intravenous infusion)") == [None] and aliases("Foo (10 mg/kg)") == [None]
     assert aliases("Foo (5%)") == [None] and aliases("Foo (tablets)") == [None]
     assert aliases("Trastuzumab (Herceptin)") == [["Herceptin"]] and aliases("Foo (AK104 injection)") == [None]  # 带代号的括号不当说明丢
+
+
+def test_the_ticked_non_drug_words_regimens_and_modifiers_make_no_drug_object():
+    for name in ("Immunotherapy combined with chemotherapy", "SOX plus PD-1 inhibitor", "PD-1 antibody", "PD-1", "GP+PD-1", "HAIC", "Targeted Therapy (anti-VEGF)",
+                 "Androgen Deprivation Therapy (ADT)", "Aromatase Inhibitor (AI)", "Corticosteroids", "Probiotics", "Fecal microbiota transplantation (FMT)",
+                 "Lymphodepleting chemotherapy", "Hypofractionated radiotherapy", "Thoracic radiotherapy", "Postoperative Radiotherapy",
+                 "Definitive intensity-modulated radiotherapy (IMRT)", "salvage surgery", "Stereotactic radiotherapy", "VEN", "Vin"):
+        assert _drug_ids(name) == [], name
+    assert _drug_ids("HRS-4642 + AG") == ["drug:dev_code:HRS4642"] and _drug_ids("Ivonescimab +mFOLFOXIRI +celecoxib") == [
+        "drug:name:celecoxib", "drug:name:ivonescimab"]
+    assert _drug_ids("Darolutamide combined with ADT") == ["drug:name:darolutamide"] and _drug_ids("HRS-4642+NALIRIFOX") == ["drug:dev_code:HRS4642"]
+    assert _drug_ids("Irinotecan Liposome Injection combined with 5-FU/LV") == ["drug:name:irinotecan liposome"]  # 真药留下
+    assert _drug_ids("Utidelone Capsule Plus Capecitabine") == ["drug:name:capecitabine", "drug:name:utidelone"]
+    assert _drug_ids("Mesenchymal Stem Cells (MSCs)") == ["drug:name:mesenchymal stem cells"]

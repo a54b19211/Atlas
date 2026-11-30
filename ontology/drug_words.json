@@ -1,5 +1,5 @@
 {
-  "version": "d1.2026-11-30.7",
+  "version": "d1.2026-11-30.8",
   "description": "药名词表（M10）。tail_words、tail_patterns（R5）：没有研发代号的药，按规范化名认之前，先去掉名字结尾的这些词（可连着去几个）；tail_words 是整词或短语（小写，规范化后比），tail_patterns 是正则。not_codes（R4，11-30 加）：长得像研发代号、其实不是的写法，命中的不按代号认药，退回按名称认；letters 是数字前面的字母部分（大写），fragments 是整个片段（去掉连字符和空格，大写）。人写，改了就升版本；往 not_codes 里加，要带一个真实的干预名做例子（examples）。not_prefixes（11-30 补）：代号前面隔着空格的一段大写字母，是给药方式、给药频次这类词的，不并进代号（IV A123 里的 IV），只取后面那段。mutation_genes（11-30 补）：常见的突变基因；基因符号加突变写法（一个字母、数字、一个字母，如 V600E、G12D）的，既不并成代号也不单取突变名，药名退回按通用名处理。regimens（11-30 补）：化疗方案的缩写，不是一个药，不建药对象。non_drugs（11-30 补）：放疗、手术、安慰剂、支持治疗、标准治疗这类不是药的写法（整词整句匹配），不建药对象。generic_words（11-30 补）：含 non_drugs 泛称的一段，去掉泛称和这些修饰词后剩下具体药名的留下。no_split（11-30 补）：不拆名单。",
   "tail_words": ["regimen", "injection", "for injection", "tablet", "tablets", "capsule", "capsules", "infusion", "dose", "rp3d"],
   "tail_patterns": ["dose \\d+"],
@@ -23,14 +23,18 @@
     "words": ["R-CHOP", "CHOP", "R-CHOEP", "CHOEP", "R-CVP", "CVP", "FOLFOX", "mFOLFOX", "mFOLFOX6", "FOLFIRI", "FOLFIRINOX", "mFOLFIRINOX",
               "FOLFOXIRI", "XELOX", "CAPOX", "CAPEOX", "SOX", "XELIRI", "CAPIRI", "DCF", "FLOT", "ECF", "EOX", "ABVD", "BEACOPP", "escBEACOPP",
               "EPOCH", "DA-EPOCH-R", "hyper-CVAD", "FLAG-IDA", "TCHP", "TCbHP", "AC-T", "AC-TH", "EC-T", "FEC", "CMF", "GEMOX", "GP", "TP", "EP",
-              "IP", "XP", "SP"],
+              "IP", "XP", "SP", "mFOLFOXIRI", "NALIRIFOX", "5-FU/LV", "AG", "PD-1"],
     "examples": {"R-CHOP": "Orelabrutinib + R-CHOP", "FOLFOX": "FOLFOX regimen"}
   },
   "non_drugs": {
     "words": ["placebo", "sham", "radiotherapy", "radiation", "radiation therapy", "chemoradiotherapy", "chemoradiation", "brachytherapy",
               "stereotactic body radiotherapy", "whole brain radiotherapy", "SBRT", "IMRT", "WBRT", "chemotherapy", "surgery", "surgical",
               "resection", "supportive care", "best supportive care", "standard of care", "standard treatment", "standard therapy",
-              "usual care", "observation", "no treatment", "watchful waiting"],
+              "usual care", "observation", "no treatment", "watchful waiting",
+              "immunotherapy", "PD-1 inhibitor", "anti-PD-1 antibody", "PD-1 antibody", "PD-1 monoclonal antibody",
+              "immune checkpoint inhibitor", "TKI", "targeted therapy", "endocrine therapy", "chemo", "androgen deprivation therapy", "ADT",
+              "aromatase inhibitor", "corticosteroids", "probiotics", "HAIC", "transarterial chemoembolization", "CCRT",
+              "fecal microbiota transplantation", "28 day schedule", "VEN", "Vin"],
     "examples": {"chemoradiotherapy": "Toripalimab plus concurrent chemoradiotherapy", "placebo": "Camrelizumab + placebo"}
   },
   "generic_words": {
@@ -38,7 +42,8 @@
               "based", "containing", "regimen", "regimens", "drug", "drugs", "therapy", "treatment", "platinum", "doublet", "triplet", "systemic",
               "local", "first", "second", "line", "low", "dose", "high", "short", "course", "radical", "intensity", "modulated", "external",
               "beam", "tme", "of", "plus", "and", "capsule", "capsules", "tablet", "tablets", "injection", "solution", "oral", "cream",
-              "gel", "patch", "spray", "powder", "suspension", "granules", "for", "or", "matching", "matched", "group", "control", "arm"],
+              "gel", "patch", "spray", "powder", "suspension", "granules", "for", "or", "matching", "matched", "group", "control", "arm", "hypofractionated", "thoracic", "lymphodepleting", "postoperative", "definitive", "reduced", "salvage",
+              "stereotactic"],
     "note": "含 non_drugs 里的泛称（chemotherapy、radiotherapy 等）的一段，去掉泛称和这些修饰词以后，剩下认得出的具体药名就留下那个药（Paclitaxel chemotherapy → paclitaxel）"
   },
   "no_split": {
