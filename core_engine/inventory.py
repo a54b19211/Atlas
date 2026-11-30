@@ -1,4 +1,4 @@
-"""家底页（M55-R5）要的计数：对象册里每一类对象多少个、各条说法有多少个对象有、其中中国企业多少。只读，每条查询 5 秒封顶。
+"""家底页（M55-R5）要的计数：对象册里每一类对象多少个、各条说法有多少个对象有、其中中国企业多少。只读，每条查询 2 秒封顶；BioRadar 那边 60 秒内共用一份，不是每个看页面的人问一次。
 
 只数现行对象册 atlas_objects 和 atlas_claims（M7、M10、M45、M52 在用的），不数老的 entity_dict。
 还没有的数（江苏企业 M32、查到靶点的药 M24、关系图 M54）这里不造：返回 None，页面写"还没整理"或"还没统计"。
@@ -11,17 +11,20 @@ KINDS = ("org", "drug", "trial", "condition", "application")
 # 页面"每条记了什么"里用到的说法：每个说法有多少个对象至少有一条（页面据此判断这一项有没有数据）
 PREDICATES = ("org.country", "trial.sponsor", "trial.test_drugs", "trial.conditions", "trial.phase", "trial.status",
               "trial.first_posted", "trial.site_countries")
-TIMEOUT = "5s"
+TIMEOUT = "2s"
+RANGE = {"org": ("org:", "org;"), "drug": ("drug:", "drug;"), "trial": ("trial:", "trial;"), "condition": ("condition:", "condition;"),
+         "application": ("application:", "application;")}
 
 
 def counts(engine=None) -> dict:
-    """{"kinds": {类: 个数}, "predicates": {说法: 对象数}, "china_orgs": 个数, "jiangsu_orgs": None, "drugs_with_target": None, "graph": None}。
+    """{"kinds": {类: 个数}, "trials_linked": 同时有申办方和试验药说法的试验数, "predicates": {说法: 对象数}, "china_orgs": 个数, "jiangsu_orgs": None, "drugs_with_target": None, "graph": None}。
     kinds 里每一类都有（没有的是 0）。"""
     from db.session import get_engine
 
     with (engine or get_engine()).begin() as conn:
         conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
-        kinds = dict(conn.execute(text("SELECT kind, count(*) FROM atlas_objects GROUP BY kind")).all())
+        kinds = {kind: conn.execute(text("SELECT count(*) FROM atlas_objects WHERE object_id >= :low AND object_id < :high"),
+                                    {"low": low, "high": high}).scalar_one() for kind, (low, high) in RANGE.items()}  # 编号以类名开头：主键上的一段，只读索引
         predicates = dict(conn.execute(text(
             "SELECT predicate, count(DISTINCT subject_id) FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY predicate"),
             {"p": list(PREDICATES)}).all())
@@ -29,6 +32,34 @@ def counts(engine=None) -> dict:
             "SELECT count(*) FROM (SELECT DISTINCT ON (subject_id) value->>'country' AS c FROM atlas_claims "
             "WHERE predicate = 'org.country' ORDER BY subject_id, claim_id DESC) t WHERE upper(c) = ANY(:cn)"),
             {"cn": list(CN_CODES)}).scalar_one()
-    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS},
+        linked = conn.execute(text(
+            "SELECT count(*) FROM (SELECT subject_id FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY subject_id "
+            "HAVING count(DISTINCT predicate) = 2) t"), {"p": ["trial.sponsor", "trial.test_drugs"]}).scalar_one()
+    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
             "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": None}
+
+
+PAGE = 50
+
+
+def rows(kind: str, after: str | None = None, predicates: tuple = (), engine=None) -> dict:
+    """小窗看表（M55-R11）：一类对象一页 PAGE 行，按对象编号往后翻（主键上的游标，不用 OFFSET；编号以类名开头，所以一类是主键里连着的一段）。
+    每行是统一名称、官方编号和每个说法的最新值（说法表按对象 + 说法 + 编号的索引取最新一条）。对象册没有按入库先后的索引，这里按编号排，
+    不做任意列排序、不做全表搜索。每条查询 2 秒封顶。{"rows": [...], "cursor": 最后一行的编号 | None（没有更多）}。"""
+    from db.session import get_engine
+
+    if kind not in RANGE or any(p not in PREDICATES for p in predicates):
+        raise ValueError(kind)
+    low, high = RANGE[kind]
+    sql = ("SELECT o.object_id, o.id_scheme, o.id_value, o.name, "
+           "(SELECT jsonb_object_agg(p, (SELECT c.value FROM atlas_claims c WHERE c.subject_id = o.object_id AND c.predicate = p "
+           "ORDER BY c.claim_id DESC LIMIT 1)) FROM unnest(CAST(:preds AS text[])) p) AS claims "
+           "FROM atlas_objects o WHERE o.kind = :k AND o.object_id > :after AND o.object_id >= :low AND o.object_id < :high "
+           "ORDER BY o.object_id LIMIT :n")
+    with (engine or get_engine()).begin() as conn:
+        conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
+        got = [dict(r._mapping) for r in conn.execute(text(sql), {"k": kind, "after": after or "", "low": low, "high": high, "n": PAGE,
+                                                                  "preds": list(predicates)})]
+    return {"rows": [{"id_scheme": r["id_scheme"], "id_value": r["id_value"], "name": r["name"], "claims": r["claims"] or {}} for r in got],
+            "cursor": got[-1]["object_id"] if len(got) == PAGE else None}
