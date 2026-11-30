@@ -68,15 +68,23 @@ def same_claim(latest: dict | None, new: dict) -> bool:
 # ── 药名：研发代号和通用名清洗（M10-R4、R5）──────────────────────────────
 DRUG_WORDS_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_words.json"
 TEST_DRUG_TYPES = {"DRUG", "BIOLOGICAL", "GENETIC"}
-# 1–6 个字母，可带连字符或空格，（中间可夹一个字母，像 SHR-A1811），接 2–7 位数字，可带短后缀；前后不能紧挨字母数字，前面也不能紧挨连字符
+# 代号片段（M10-R4，11-30 收紧）：1–6 个字母 + 2–7 位数字，可带短后缀；前后不能紧挨字母数字，前面也不能紧挨连字符。三种写法：
+#   字母数字连着：YL201、HSK47388；前面紧挨着"2–6 个大写字母加连字符"的，这一段算进代号：SHR-A1811 → SHRA1811、TQ-B3525；
+#   连字符隔开：HMPL-306；
+#   空格隔开：字母部分必须全大写且不少于 2 个字母（QL 1101、BAY 86-5321）；and 800mg、Vitamin D 3000 这类不算。
 DEV_CODE_FRAGMENT = re.compile(
-    r"(?<![A-Za-z0-9-])[A-Za-z]{1,6}[- ]?[A-Za-z]?\d{2,7}(?:[- ]\d{1,4})?[A-Za-z]?(?![A-Za-z0-9])")
+    r"(?<![A-Za-z0-9-])"
+    r"(?:[A-Z]{2,6}[ ]\d{2,7}"
+    r"|(?:[A-Z]{2,6}-)?[A-Za-z]{1,6}\d{2,7}"
+    r"|[A-Za-z]{1,6}-\d{2,7})"
+    r"(?:[- ]\d{1,4})?[A-Za-z]?(?![A-Za-z0-9])")
 
 
 def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
     """读 ontology/drug_words.json：{version, tail_words, tail_patterns}（G2：词表不写死在代码里）。"""
     doc = json.loads(path.read_text(encoding="utf-8"))
-    return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"]}
+    return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"],
+            "not_codes": doc.get("not_codes", {})}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -91,9 +99,15 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
     s = unicodedata.normalize("NFKC", name or "")
     for pat in words["tail_patterns"]:
         s = re.sub(r"(?i)(?<![A-Za-z0-9])(?:" + pat + r")(?![A-Za-z0-9])", " ", s)
+    not_letters = {x.upper() for x in words.get("not_codes", {}).get("letters", [])}
+    not_fragments = {x.upper() for x in words.get("not_codes", {}).get("fragments", [])}
     out: dict[str, str] = {}
     for m in DEV_CODE_FRAGMENT.finditer(s):
-        out.setdefault(re.sub(r"[- ]", "", m.group(0)).upper(), m.group(0))
+        code = re.sub(r"[- ]", "", m.group(0)).upper()
+        letters = re.match(r"[A-Z]*", code).group(0)  # 数字前面的字母部分（SHR-A1811 是 SHRA）
+        if code in not_fragments or letters in not_letters:  # 不是代号的表（drug_words.json 的 not_codes）：退回按名称认
+            continue
+        out.setdefault(code, m.group(0))
     return list(out.items())
 
 

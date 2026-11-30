@@ -50,7 +50,7 @@ def test_dev_codes_are_found_inside_names_and_generic_names_lose_their_tail_word
     assert codes("ISM001-055") == ["ISM001055"] and codes("FG-3246") == ["FG3246"]
     assert codes("ABC-123 plus XYZ 4567") == ["ABC123", "XYZ4567"]  # 一个名称几个代号就几个药
     assert codes("Ivonescimab Dose 10") == [] and codes("Onradivir tablet") == []  # Dose 10 不是代号
-    assert codes("ADI-PEG20") == []  # PEG20 前面紧挨连字符，不单独算
+    assert codes("ADI-PEG20") == ["ADIPEG20"]  # 前面紧挨着"大写字母加连字符"的一段算进代号（11-30）
     clean = objects.clean_generic_name
     assert clean("Ivonescimab Dose 1") == "ivonescimab" and clean("Ivonescimab RP3D") == "ivonescimab"
     assert clean("Onradivir tablet") == "onradivir" and clean("Foo Bar for Injection") == "foo bar"
@@ -98,3 +98,29 @@ def test_trial_plan_builds_conditions_first_posted_and_dates_from_the_version():
     by = {c["predicate"]: c for c in bare["claims"]}
     assert by["trial.conditions"]["value"] == [] and by["trial.conditions"]["quote"] == "Acute Myeloid Leukemia"
     assert "trial.first_posted" not in by
+
+
+def test_dev_code_rules_tightened_on_11_30():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    # (c) 前面紧挨着"2–6 个大写字母加连字符"的一段算进代号；小写或大小写混着的不算
+    assert codes("SHR-A1811 for Injection") == ["SHRA1811"] and codes("TQ-B3525") == ["TQB3525"]
+    assert codes("BGB-R046") == ["BGBR046"] and codes("HMPL-306 Regimen") == ["HMPL306"]
+    assert codes("anti-CD19 CAR-T cells") == [] and codes("Vac-T01") == []
+    # (a) 字母和数字隔着空格：字母部分要全大写且不少于 2 个字母
+    assert codes("QL 1101") == ["QL1101"] and codes("BAY 86-5321") == ["BAY865321"]
+    assert codes("Aspirin 100mg for 12-month") == [] and codes("Vitamin D 3000 IU") == []
+    assert codes("and 800mg") == [] and codes("for 48 weeks") == [] and codes("A 10-mL") == []
+    # (b) not_codes：字母部分是 CD、IL、COVID、PCV、PPSV、HPV 的，整个片段是 F18、B12、Q10、U100 的，不按代号认
+    assert codes("COVID-19 Vaccine (Vero Cell), Inactivated") == [] and codes("CD19 CAR-T") == []
+    assert codes("PCV13") == [] and codes("IL-2") == [] and codes("FDG F18") == [] and codes("Coenzyme Q10") == []
+    assert codes("Vitamin B12") == [] and codes("Insulin U100") == [] and codes("CD19 plus SHR-1316") == ["SHR1316"]
+
+
+def test_names_with_a_not_code_fall_back_to_the_name_rule_in_test_drugs():
+    def drugs(name):
+        f = {"interventions": [{"type": "BIOLOGICAL", "name": name}],
+             "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": [f"Biological: {name}"]}]}
+        return [d["object_id"] for d in objects.test_drugs_of(f)[0]]
+    assert drugs("COVID-19 Vaccine (Vero Cell), Inactivated") == ["drug:name:covid 19 vaccine vero cell inactivated"]
+    assert drugs("Vitamin D 3000 IU") == ["drug:name:vitamin d 3000 iu"]
+    assert drugs("SHR-A1811 for Injection") == ["drug:dev_code:SHRA1811"]
