@@ -1,0 +1,26 @@
+{
+  "version": "t1.2026-11-30.1",
+  "description": "赛道文件（M14）。人写，改了就升版本。member 的写法：intr_keywords_any（标题加干预名里出现任一词）、cond_mesh_any（mesh_ids 或 mesh_ancestors 里有任一 MeSH 号）、cond_keywords_any（适应症文字里出现任一词）；关键词整词匹配；干预条件和适应症条件之间是且，适应症的 MeSH 和关键词之间是或；不写的条件不限制。role 为 control 的是对照序列（有且只有一条）：占比的分母，慢状态不为它出卡。mesh_terms 是每个 MeSH 号的英文术语名，标待核的还没用官方接口核过。",
+  "tracks": [
+    {
+      "id": "autoimmune_cart",
+      "name": "自身免疫病 CAR-T",
+      "why": "CAR-T 从血液肿瘤走向红斑狼疮、系统性硬化、重症肌无力等自身免疫病，是中国企业最先发力的新适应症方向，看这条线每季有多少家企业新登记试验。",
+      "version": "autoimmune_cart.1",
+      "member": {
+        "intr_keywords_any": ["car-t", "car t", "chimeric antigen receptor"],
+        "cond_mesh_any": ["D001327"],
+        "cond_keywords_any": ["lupus", "systemic sclerosis", "scleroderma", "myasthenia", "autoimmune", "sjogren", "myositis", "vasculitis", "neuromyelitis", "multiple sclerosis"]
+      },
+      "mesh_terms": {"D001327": "Autoimmune Diseases (待核)"}
+    },
+    {
+      "id": "all_cn_drug",
+      "name": "中国申办方药物试验（对照）",
+      "why": "普查盘里中国申办方的全部药物试验，是各条赛道占比的分母，也用来看整体的新登记节奏有没有变。",
+      "version": "all_cn_drug.1",
+      "member": {},
+      "role": "control"
+    }
+  ]
+}
