@@ -2229,7 +2229,8 @@ def _do_insert_extraction_result(
         )
 
         # 交叉验证：第二次被命中 → 实体自动通过
-        if existing_ent.review_status == "pending":
+        # M52-R6：药名这条线不启用"第二次命中自动通过"（没有置信度门槛，会放过误合并）
+        if existing_ent.review_status == "pending" and existing_ent.entity_type != "Drug":
             existing_ent.review_status = "auto_approved"
             logger.info(
                 f"[DB] auto_approve: entity_id={existing_id} dict_id={dict_id} "

@@ -1,0 +1,92 @@
+"""disambiguation/drug_flow.py（M52）：代号认法、六步里的强编号和别名精确、"已核实才自动认"的门、对得上检查、关着的三步。纯函数，不连库。"""
+from core_engine.drug_identity import load_config
+from disambiguation import drug_flow
+from disambiguation.drug_flow import DrugIndex, code_of, resolve_one
+
+CFG = load_config()
+
+
+def make_index() -> DrugIndex:
+    idx = DrugIndex(skeleton={"name": "OptimusKG", "version": "3.2"})
+    idx.skel_ids.update({"CHEMBL1": "CHEMBL1", "CHEMBL2": "CHEMBL2", "DRUGBANK:DB00072": "DRUGBANK:DB00072", "DB00072": "DRUGBANK:DB00072"})
+    idx.skel_names.update({"shr a1811": {"CHEMBL1"}, "trastuzumab": {"CHEMBL2", "DRUGBANK:DB00072"}, "herceptin": {"CHEMBL2"},
+                           "twin": {"CHEMBL7", "CHEMBL8"}})
+    idx.skel_compact["SHRA1811"] = {"CHEMBL1"}
+    idx.pairs.update({"CHEMBL2": ("CHEMBL2", ["CHEMBL2", "DRUGBANK:DB00072"]), "DRUGBANK:DB00072": ("CHEMBL2", ["CHEMBL2", "DRUGBANK:DB00072"])})
+    idx.ncit_names.update({"apatinib": {"C152237"}, "rivoceranib": {"C152237"}, "gc101": {"C777"}, "trastuzumab": {"C1647"}})
+    idx.ncit_compact["GC101"] = {"C777"}
+    idx.ncit_info.update({"C152237": {"name": "Rivoceranib", "definition": "A VEGFR2 inhibitor", "parents": ["VEGFR2 Inhibitor"], "semantic": []},
+                          "C777": {"name": "GC101", "definition": "Autologous tumor infiltrating lymphocytes for cancer", "parents": ["Cell Therapy"], "semantic": []}})
+    idx.legacy["skb571"] = [{"dict_id": 5, "name": "SKB571"}]
+    return idx
+
+
+def run(name, ctx=None, idx=None, scheme=None):
+    code = code_of(name)
+    obj = {"object_id": "drug:x:" + name, "name": name, "id_scheme": scheme or ("dev_code" if code else "name"), "id_value": code or name.lower()}
+    return resolve_one(obj, ctx or {"aliases": [], "tumor": None, "text": name}, idx or make_index(), CFG)
+
+
+def test_code_of_cases():
+    assert code_of("SHR-A1811") == code_of("SHR A1811") == code_of("SHRA1811") == code_of("SHR- A1811") == "SHRA1811"
+    assert code_of("HMPL-306 Regimen") == "HMPL306" and code_of("ICP-488 Tablets") == "ICP488"
+    assert code_of("Vitamin D 3000") == "" and code_of("COVID-19 Vaccine (Vero Cell), Inactivated") == "" and code_of("H31022111") == ""
+    assert code_of("Trastuzumab") == "" and code_of("anti-CD19 CAR-T cells") == ""
+
+
+def test_four_spellings_of_shr_a1811_are_one_skeleton_drug():
+    anchors = {run(n)["identity"]["anchor"]["node_ids"][0] for n in ("SHR-A1811", "SHR A1811", "SHRA1811", "SHR- A1811")}
+    assert anchors == {"CHEMBL1"}
+    r = run("SHR-A1811")
+    assert r["identity"]["status"] == "matched" and r["method"] == "public_db" and r["identity"]["anchor"]["version"] == "3.2"
+
+
+def test_codes_not_in_any_library_are_new_and_distinct_and_never_use_the_vector_steps():
+    assert not any(drug_flow.SWITCHES.values())  # 向量、精排、模型三步关着
+    for n in ("HRS-7535", "HRS9531", "HRS-9190"):
+        r = run(n)
+        assert r["identity"]["status"] == "new" and r["identity"]["anchor"] == {"type": "new"}
+    assert len({code_of(n) for n in ("HRS-7535", "HRS9531", "HRS-9190")}) == 3
+    assert "关着" in dict(run("HRS-7535")["step_log"])["step4_6"]
+
+
+def test_the_gate_one_hit_matches_two_hits_go_to_a_person_and_unverified_legacy_is_only_a_candidate():
+    pair = run("Trastuzumab")  # 骨架同名对的两个节点算一个药；NCI 里也有，取靠前的库（骨架）
+    assert pair["identity"]["status"] == "matched" and pair["identity"]["anchor"]["node_ids"] == ["CHEMBL2", "DRUGBANK:DB00072"]
+    assert pair["identity"]["also"] == ["ncit:C1647"]
+    twin = run("twin")  # 同一个库里对上两个不同的药：转人工
+    assert twin["identity"]["status"] == "human" and {c["why_not_auto"] for c in twin["identity"]["candidates"]} == {"ambiguous"}
+    legacy = run("SKB571")  # 旧字典里没核实的：不自动认，只当候选
+    assert legacy["identity"]["status"] == "new" and legacy["identity"]["candidates"][0]["why_not_auto"] == "legacy"
+
+
+def test_two_names_of_one_nci_concept_get_the_same_anchor():
+    a, b = run("Apatinib")["identity"]["anchor"], run("Rivoceranib")["identity"]["anchor"]
+    assert a == b == {"type": "ncit", "code": "C152237"}
+
+
+def test_alias_column_pairs_between_our_own_objects_pick_the_smallest_id():
+    idx = DrugIndex()
+    idx.own["xyz 1"] = [("drug:dev_code:XYZ1", "name"), ("drug:name:abc", "alias")]
+    obj = {"object_id": "drug:name:zzz", "name": "xyz 1", "id_scheme": "name", "id_value": "xyz 1"}
+    r = resolve_one(obj, {"aliases": [], "tumor": None, "text": ""}, idx, CFG)
+    assert r["identity"]["anchor"]["object_id"] == "drug:dev_code:XYZ1" and r["identity"]["step"] == "alias_pair" and r["method"] == "registry"
+    small = resolve_one({**obj, "object_id": "drug:dev_code:AAA"}, {"aliases": [], "tumor": None, "text": ""}, idx, CFG)
+    assert small["identity"]["status"] == "new" and small["identity"]["paired_with"]  # 自己编号最小，自己当锚点
+
+
+def test_match_check_rejects_a_colliding_code_but_does_not_block_when_the_trial_has_no_disease_code():
+    gc = {"aliases": [], "tumor": False, "text": "GC101 AAV9 gene therapy spinal muscular atrophy"}
+    r = run("GC101", gc)
+    assert r["identity"]["status"] == "rejected_by_check" and r["identity"]["checks"]["tumor_class"] == "fail"
+    assert r["identity"]["candidates"][0]["why_not_auto"] == "check_failed" and r["identity"]["anchor"] == {"type": "new"}
+    unknown = run("GC101", {"aliases": [], "tumor": None, "text": "GC101"})  # 试验没有适应症编号：这一道记 na，不拦
+    assert unknown["identity"]["status"] == "matched" and unknown["identity"]["checks"]["tumor_class"] == "na"
+    tumor = run("GC101", {"aliases": [], "tumor": True, "text": "GC101 TIL cells"})
+    assert tumor["identity"]["status"] == "matched"
+
+
+def test_tumor_of():
+    assert drug_flow.tumor_of(["D1"], ["D009369"], "", CFG) is True
+    assert drug_flow.tumor_of(["D1"], [], "", CFG) is False
+    assert drug_flow.tumor_of([], [], "Advanced Solid Tumor", CFG) is True and drug_flow.tumor_of([], [], "Healthy", CFG) is None

@@ -1,0 +1,21 @@
+{
+  "version": "i1.2026-11-30.1",
+  "description": "药名消歧（M52）和药靶点（M24）用的规则。人写，改了就升版本。tumor_roots：肿瘤的 MeSH 根；tumor_keywords：试验没有 MeSH 编号时，用适应症原文关键词先试一道；lib_tumor_markers：公开库的分类名或定义里出现这些词，算库里说它是肿瘤类药；form_conflict：库里的形式词和登记原文里的形式词互相矛盾的几组（命中任一组算不过）；model_price：单价由项目经理填（元每百万 token）。",
+  "tumor_roots": ["D009369"],
+  "tumor_keywords": ["cancer", "tumor", "tumour", "carcinoma", "leukemia", "leukaemia", "lymphoma", "myeloma", "neoplasm", "sarcoma", "glioma", "melanoma", "malignan", "metasta"],
+  "lib_tumor_markers": ["antineoplastic", "tumor", "tumour", "cancer", "carcinoma", "lymphoma", "leukemia", "myeloma", "neoplasm", "car t"],
+  "form_conflict": [
+    {"lib": ["t cell", "lymphocyte", "car t", "cell therapy", "cells"], "text": ["aav", "adeno-associated", "viral vector", "gene therapy", "tablet", "capsule", "oral solution"]},
+    {"lib": ["antibody", "monoclonal"], "text": ["tablet", "capsule", "oral solution"]},
+    {"lib": ["small molecule", "inhibitor tablet"], "text": ["car-t", "car t", "antibody", "mrna", "vaccine"]}
+  ],
+  "similar_candidates_limit": 10,
+  "model_price": {"input_yuan_per_m": null, "output_yuan_per_m": null},
+  "pubdb": {
+    "proxy": "http://127.0.0.1:7890",
+    "user_agent": "Mozilla/5.0 (compatible; registry-census/1.0)",
+    "base_dir": "/data/skeleton",
+    "ncit": {"base_url": "https://evs.nci.nih.gov/ftp1/NCI_Thesaurus/", "file": "Thesaurus.FLAT.zip", "license": "CC BY 4.0"},
+    "chembl": {"base_url": "https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/latest/", "file_pattern": "chembl_\\d+_sqlite\\.tar\\.gz", "license": "CC BY-SA 3.0"}
+  }
+}

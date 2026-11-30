@@ -391,6 +391,16 @@ def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[l
     return sorted(drugs.values(), key=lambda d: d["object_id"]), arm_unknown
 
 
+def drug_object_ids(name: str, words: dict | None = None) -> set[str]:
+    """一个干预名称对应的药对象编号（和 test_drugs_of 同一套：有代号按代号，没有按清洗后的通用名）。M52 用。"""
+    words = words or load_drug_words()
+    codes = find_dev_codes(name, words)
+    if codes:
+        return {object_id("drug", "dev_code", c) for c, _ in codes}
+    generic = clean_generic_name(name, words)
+    return {object_id("drug", "name", generic)} if generic else set()
+
+
 def _day(value) -> str | None:
     """YYYY-MM-DD 的日期文本；不是日期返回 None。"""
     s = str(value or "")[:10]
@@ -457,6 +467,19 @@ def trial_plan(item: dict) -> dict | None:
                                   **({"possible_aliases": d["aliases"]} if d.get("aliases") else {})} for d in test_drugs],
                              "arm_unknown": arm_unknown},
                    "quote": "; ".join(d["name"] for d in test_drugs)})
+    alias_items = []  # M52：登记库干预栏里并排写的别名（otherNames），挂在试验上，说法 trial.drug_aliases
+    test_ids = {d["object_id"] for d in test_drugs}
+    for iv in facts.get("interventions") or []:
+        iv = iv or {}
+        iv_name = iv.get("name") or ""
+        others = [str(x).strip() for x in iv.get("otherNames") or [] if str(x).strip()]
+        if not others or str(iv.get("type") or "").upper() not in TEST_DRUG_TYPES or "placebo" in iv_name.lower():
+            continue
+        for oid in sorted(drug_object_ids(iv_name) & test_ids):
+            alias_items.append({"drug": oid, "name": iv_name, "other_names": others})
+    if alias_items:
+        claims.append({"predicate": "trial.drug_aliases", "value": {"items": alias_items},
+                       "quote": "; ".join(f"{a['name']} = {', '.join(a['other_names'])}" for a in alias_items)})
     conditions = {}  # M10-R6：适应症对象来自 facts.condition_mesh（每项 {id, term}）
     for m in facts.get("condition_mesh") or []:
         mid, term = str((m or {}).get("id") or "").strip(), str((m or {}).get("term") or "").strip()
