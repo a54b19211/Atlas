@@ -28,6 +28,7 @@ CENSUS_FILE = Path(__file__).resolve().parents[1] / "ontology" / "census.json"
 PLACES_FILE = Path(__file__).resolve().parents[1] / "ontology" / "cn_places.json"
 CN_CODES = ("CN", "HK", "MO")
 CN_SITE_COUNTRIES = {"China", "Hong Kong", "Macau"}
+CACHE_TABLES = ("atlas_org_country_cache", "atlas_org_country_sites_cache")
 ASK_CHUNK = 200  # 问模型每 200 个名写一次缓存，中途断了不白问
 SAMPLE_SIZE = 100
 PAGE_LIMIT = 100
@@ -274,9 +275,19 @@ def sponsor_stats(trials: dict[str, list]) -> tuple[int, int, int]:
     return len(trials), len(sited), sum(1 for c in sited if set(c) & CN_SITE_COUNTRIES)
 
 
-def needs_review_flag(country: str, site_trials: int, cn_site_trials: int, exempt_place: str | None) -> bool:
-    """M7-R3 四条同时满足：国家是 CN/HK/MO；有登记试验点的已知试验；它们都没有中国试验点；名称不含中国地名。"""
-    return country in CN_CODES and site_trials > 0 and cn_site_trials == 0 and exempt_place is None
+def needs_review_flag(country: str, site_trials: int, cn_site_trials: int, exempt_place: str | None,
+                      lead_class: str | None = None) -> bool:
+    """M7-R9：满足下面任一条就为真（有复核结论的名由写库那一步置假）。
+    1. R3 原规则：国家是 CN/HK/MO；有登记试验点的已知试验；它们都没有中国试验点；名称不含中国地名；
+    2. 国家是 CN/HK/MO；类别 INDUSTRY；一个登记了试验点的试验都没有；名称不含中国地名；
+    3. 国家是 CN/HK/MO/unknown 以外的（含 TW），名称含中国地名；
+    4. 国家 unknown，类别 INDUSTRY。"""
+    if country in CN_CODES:
+        return exempt_place is None and ((site_trials > 0 and cn_site_trials == 0)
+                                         or (lead_class == "INDUSTRY" and site_trials == 0))
+    if country == "unknown":
+        return lead_class == "INDUSTRY"
+    return exempt_place is not None
 
 
 def is_china_sponsor(country: str, needs_review: bool, reviewed_country: str | None = None) -> bool:
@@ -352,23 +363,28 @@ def _ask_failed(answer: dict) -> bool:
     return answer["country"] == "unknown" and not answer["reason"]
 
 
-def resolve_countries(engine, names: dict[str, str], ask=None) -> tuple[dict[str, dict], dict]:
+def resolve_countries(engine, names: dict[str, str], ask=None, table: str = "atlas_org_country_cache",
+                      hints: dict[str, list] | None = None) -> tuple[dict[str, dict], dict]:
     """M7-R1：规范化名 → 缓存里的国家；缓存没有的问模型一次（最多 LLM_WORKERS 个并发），结果写回缓存。
-    names：规范化名 → 要问的名称。返回 (缓存里查到或新问到的, {asked, failed, seconds})。"""
+    names：规范化名 → 要问的名称。返回 (缓存里查到或新问到的, {asked, failed, seconds})。
+    table：只看名字的缓存是 atlas_org_country_cache（R1）；带试验点国家再问的缓存是 atlas_org_country_sites_cache（R10，V028），
+    hints：规范化名 → 给模型的试验点国家（R1 不给，传空）。"""
+    assert table in CACHE_TABLES
     ask = ask or ask_country
+    hints = hints or {}
     norms = sorted(names)
     cached: dict[str, dict] = {}
     with engine.connect() as conn:
         for i in range(0, len(norms), 2000):
             cached.update({r.name_norm: dict(r._mapping) for r in conn.execute(text(
-                "SELECT name_norm, country, reason, model FROM atlas_org_country_cache WHERE name_norm = ANY(:n)"),
+                f"SELECT name_norm, country, reason, model FROM {table} WHERE name_norm = ANY(:n)"),
                 {"n": norms[i:i + 2000]})})
     todo = [n for n in norms if n not in cached]
     started, failed = time.time(), 0
 
     def one(norm):
         try:
-            return ask(names[norm], [])
+            return ask(names[norm], hints.get(norm, []))
         except Exception as e:  # 一次调用出错不拖垮整批：记失败，下次重问
             logger.warning(f"[census] 问模型出错（{type(e).__name__}）")
             return {"country": "unknown", "reason": "", "model": ""}
@@ -381,7 +397,7 @@ def resolve_countries(engine, names: dict[str, str], ask=None) -> tuple[dict[str
         failed += len(chunk) - len(good)
         with engine.begin() as conn:
             for n, a in good.items():
-                conn.execute(text("INSERT INTO atlas_org_country_cache (name_norm, country, reason, model) "
+                conn.execute(text(f"INSERT INTO {table} (name_norm, country, reason, model) "
                                   "VALUES (:n, :country, :reason, :model) ON CONFLICT (name_norm) DO NOTHING"),
                              {"n": n, **a})
         cached.update({n: {"name_norm": n, **a} for n, a in good.items()})
@@ -389,12 +405,13 @@ def resolve_countries(engine, names: dict[str, str], ask=None) -> tuple[dict[str
     return cached, {"asked": len(todo), "failed": failed, "seconds": round(time.time() - started, 1)}
 
 
-def _write_sponsors(engine, rows: list[dict]):
+def _write_sponsors(engine, rows: list[dict], pull_id: int):
     """整表一个事务：upsert 每个名（reviewed 三栏不动；有复核结论的 needs_review 一直为假），
-    再删掉这次没有的名（有复核结论的留着）。"""
+    再删掉这次没有的名（有复核结论的留着）。新插入的行 first_pull_id 记这一盘（R11）；已有的行不改它。"""
     cols = ("name_norm", "name", "lead_class", "country", "country_method", "needs_review", "exempt_place",
-            "known_trials", "site_trials", "cn_site_trials")
-    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols[1:] if c != "needs_review")
+            "known_trials", "site_trials", "cn_site_trials", "first_pull_id")
+    rows = [{**r, "first_pull_id": pull_id} for r in rows]
+    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols[1:] if c not in ("needs_review", "first_pull_id"))
     sql = (f"INSERT INTO atlas_sponsors ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)}) "
            f"ON CONFLICT (name_norm) DO UPDATE SET {sets}, needs_review = CASE WHEN atlas_sponsors.reviewed_at "
            f"IS NOT NULL THEN FALSE ELSE EXCLUDED.needs_review END")
@@ -406,26 +423,34 @@ def _write_sponsors(engine, rows: list[dict]):
 
 
 def write_sample(engine, pull_id: int, out_dir: Path = Path("/data/tmp")) -> tuple[Path, int]:
-    """M7-R8：out_dir/sponsor-sample-<pull_id>.csv：全部待复核的名 ＋ 随机 100 个判为中国（CN/HK/MO）的其余名。"""
+    """M7-R8、R11：out_dir/sponsor-sample-<pull_id>.csv，没有复核结论的名里分三组：
+    needs_review（全部待复核的）、sample（随机 100 个判为 CN/HK/MO 且没待复核的）、
+    new_foreign（这一盘新出现、INDUSTRY、cn_site_trials>0、没被判为 CN/HK/MO 的全部名）。
+    一个名同时符合 needs_review 和 new_foreign 时两组各出现一行。多一列 is_new（first_pull_id 等于这一盘）。"""
     with engine.connect() as conn:
         rows = [dict(r._mapping) for r in conn.execute(text(
             "SELECT s.name_norm, s.name, s.country, s.lead_class, s.known_trials, s.site_trials, s.cn_site_trials, "
-            "s.needs_review, s.exempt_place, c.reason FROM atlas_sponsors s "
-            "LEFT JOIN atlas_org_country_cache c USING (name_norm) "
-            "WHERE s.country IN ('CN', 'HK', 'MO') ORDER BY s.name_norm LIMIT 100000"))]
+            "s.needs_review, s.exempt_place, s.first_pull_id = :p AS is_new, COALESCE(x.reason, c.reason) AS reason "
+            "FROM atlas_sponsors s LEFT JOIN atlas_org_country_cache c USING (name_norm) "
+            "LEFT JOIN atlas_org_country_sites_cache x ON x.name_norm = s.name_norm AND s.country_method = 'model_sites' "
+            "WHERE s.reviewed_at IS NULL ORDER BY s.name_norm LIMIT 100000"), {"p": pull_id})]
+    for r in rows:
+        r["is_new"] = bool(r["is_new"])
     review_rows = [r for r in rows if r["needs_review"]]
-    rest = [r for r in rows if not r["needs_review"]]
+    rest = [r for r in rows if r["country"] in CN_CODES and not r["needs_review"]]
     picked = sorted(random.Random(pull_id).sample(rest, min(SAMPLE_SIZE, len(rest))), key=lambda r: r["name_norm"])
+    new_foreign = [r for r in rows if r["is_new"] and r["lead_class"] == "INDUSTRY" and r["cn_site_trials"] > 0
+                   and r["country"] not in CN_CODES]
     path = out_dir / f"sponsor-sample-{pull_id}.csv"
     fields = ["group", "name", "country", "lead_class", "known_trials", "site_trials", "cn_site_trials",
-              "needs_review", "exempt_place", "reason"]
+              "needs_review", "exempt_place", "is_new", "reason"]
     with path.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
-        for group, part in (("needs_review", review_rows), ("sample", picked)):
+        for group, part in (("needs_review", review_rows), ("sample", picked), ("new_foreign", new_foreign)):
             for r in part:
                 w.writerow({**r, "group": group})
-    return path, len(review_rows) + len(picked)
+    return path, len(review_rows) + len(picked) + len(new_foreign)
 
 
 def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/tmp")) -> dict:
@@ -447,14 +472,32 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
     for norm, e in book.items():
         country = (answers.get(norm) or {}).get("country", "unknown")
         known, site, cn_site = sponsor_stats(e["trials"])
-        exempt = find_place(e["name"], regex)
         rows.append({"name_norm": norm, "name": e["name"], "lead_class": e["lead_class"], "country": country,
-                     "country_method": "model", "needs_review": needs_review_flag(country, site, cn_site, exempt),
-                     "exempt_place": exempt, "known_trials": known, "site_trials": site, "cn_site_trials": cn_site})
-    _write_sponsors(engine, rows)
+                     "country_method": "model", "exempt_place": find_place(e["name"], regex),
+                     "known_trials": known, "site_trials": site, "cn_site_trials": cn_site, "_trials": e["trials"]})
+    # M7-R10：判为 unknown、类别不是 INDUSTRY、有中国试验点、没有复核结论的名，带试验点国家再问一次
+    with engine.connect() as conn:
+        reviewed = {r.name_norm for r in conn.execute(text(
+            "SELECT name_norm FROM atlas_sponsors WHERE reviewed_at IS NOT NULL LIMIT 100000"))}
+    again = [r for r in rows if r["country"] == "unknown" and r["lead_class"] != "INDUSTRY"
+             and r["cn_site_trials"] > 0 and r["name_norm"] not in reviewed]
+    site_answers, asked_sites = resolve_countries(
+        engine, {r["name_norm"]: r["name"] for r in again}, ask, table="atlas_org_country_sites_cache",
+        hints={r["name_norm"]: sorted({c for cs in r["_trials"].values() for c in cs}) for r in again})
+    for r in again:
+        a = site_answers.get(r["name_norm"])
+        if a:  # 答的还是不知道也记 model_sites；调用失败的没有答案，保持原样，下次重问
+            r["country"], r["country_method"] = a["country"], "model_sites"
+    for r in rows:
+        r["needs_review"] = needs_review_flag(r["country"], r["site_trials"], r["cn_site_trials"], r["exempt_place"],
+                                              r["lead_class"])
+        del r["_trials"]
+    _write_sponsors(engine, rows, pull_id)
     sample, sample_rows = write_sample(engine, pull_id, out_dir)
     return {"census_id": census_id, "pull_id": pull_id, "sponsors": len(rows), "asked_model": asked["asked"],
             "model_failed": asked["failed"], "model_seconds": asked["seconds"],
+            "asked_sites": asked_sites["asked"], "sites_failed": asked_sites["failed"],
+            "sites_seconds": asked_sites["seconds"],
             "china": sum(r["country"] in CN_CODES for r in rows), "needs_review": sum(r["needs_review"] for r in rows),
             "sample": str(sample), "sample_rows": sample_rows, "seconds": round(time.time() - started, 1)}
 
@@ -540,7 +583,7 @@ def main(argv=None) -> int:
             print(json.dumps({"error": "sponsors_failed", "kind": type(e).__name__}))
             return 1
         print(json.dumps(result, ensure_ascii=False))
-        return 1 if result["model_failed"] else 0  # 有问失败的名：表已写，再跑一次补
+        return 1 if result["model_failed"] or result["sites_failed"] else 0  # 有问失败的名：表已写，再跑一次补
     try:
         result = pull(args.census_id)
     except Exception as e:  # 取数或写库出错：不带令牌、连接串，只打印错误类型
