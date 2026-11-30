@@ -135,6 +135,24 @@ def strong_hits(idx: DrugIndex, raw_names: list[str], codes: list[str]) -> list[
     return hits
 
 
+def strip_forms(name: str, cfg: dict, salts: list[str] | None = None) -> str:
+    """去掉名字结尾的剂型词（liposome、capsule、controlled-release tablets……，词表在 drug_identity.json 的 form_tail_words）和括号里的内容；
+    salts 不空时再去掉盐的后缀词。去不动或去光了返回空串。只在直接对不上时才退这一步。"""
+    s = unicodedata.normalize("NFKC", name or "")
+    s = re.sub(r"\s*\([^)]*\)", "", s)
+    words = sorted(cfg.get("form_tail_words", []), key=len, reverse=True) + list(salts or [])
+    if not words:
+        return ""
+    tail = re.compile(r"(?:^|[\s,-])(?:" + "|".join(re.escape(w) for w in words) + r")$", re.I)
+    out = s.strip()
+    while True:
+        m = tail.search(out)
+        if not m or not out[:m.start()].strip():
+            break
+        out = out[:m.start()].strip()
+    return out if out and out.lower() != (name or "").strip().lower() else ""
+
+
 # ── 第 2 步 别名精确 ──────────────────────────────────────────────────
 def alias_hits(idx: DrugIndex, norms: list[str], self_id: str) -> tuple[list[dict], list[dict]]:
     """返回 (已核实的命中, 候选)。我们自己的药对象之间，靠登记库别名栏并排写的名字相连，算官方栏目原样（已核实）；
@@ -192,6 +210,23 @@ def check_hit(idx: DrugIndex, hit: dict, ctx: dict, cfg: dict) -> tuple[bool, di
     return not reasons, checks, "；".join(reasons)
 
 
+def _merge_rxnorm(allhits: list[dict], keys: set[str]) -> set[str]:
+    """骨架里同一个药常有两个节点：一个 ChEMBL 编号的，一个 RxNorm 成分节点（Paclitaxel 的 CHEMBL428647 和 RXNORM:56946）。
+    M51 的同名对只配 DrugBank 和 ChEMBL，RxNorm 没配。这里：恰好一个 ChEMBL 锚点、其余全是 RxNorm 锚点时，算一个药，
+    RxNorm 节点并进主锚点的 node_ids；有两个以上 ChEMBL 节点的仍然是歧义（转人工）。"""
+    anchors = {h["key"]: h["anchor"] for h in allhits if h["key"] in keys}
+    chembl = [k for k, a in anchors.items() if a["id_scheme"] == "chembl"]
+    rx = [k for k, a in anchors.items() if a["id_scheme"] == "rxnorm"]
+    if len(chembl) == 1 and len(chembl) + len(rx) == len(keys):
+        main = anchors[chembl[0]]
+        main["node_ids"] = list(dict.fromkeys(main["node_ids"] + [n for k in rx for n in anchors[k]["node_ids"]]))
+        for h in allhits:
+            if h["key"] in rx:
+                h["key"], h["anchor"] = chembl[0], main
+        return {chembl[0]}
+    return keys
+
+
 # ── 一个名字走完 ──────────────────────────────────────────────────────
 def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | None = None) -> dict:
     """obj：{object_id, name, id_scheme, id_value}；ctx：{aliases, tumor, text}。
@@ -218,10 +253,24 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     log.append(("step4_6", "向量、精排、模型：药名这条线关着" if not any(SWITCHES.values()) else "开"))
     allhits = hits + ahits
     candidates = list(cands)
+    if not any(h["ns"] in NS_ORDER for h in allhits) and not any(h["ns"] == "object" for h in allhits):
+        # 直接对不上：先去剂型词（Mitoxantrone Hydrochloride Liposome → Mitoxantrone Hydrochloride），再连盐的后缀词一起去。
+        # 对上的是同一个有效成分，不是同一个制剂；来路记 alias_stripped，说明里写明去掉了什么。
+        for salts in (None, cfg.get("salt_words", [])):
+            stripped = [x for x in (strip_forms(n, cfg, salts) for n in raw_all) if x]
+            sn = list(dict.fromkeys(normalize_name(x) for x in stripped if normalize_name(x)))
+            extra, _ = alias_hits(idx, [n for n in sn if n not in norms], oid)
+            for h in extra:
+                h["via"] = "alias_stripped"
+            if extra:
+                allhits += extra
+                break
 
     chosen, step, also, ambiguous = None, "none", [], None
     for ns in NS_ORDER:                                          # "已核实才自动认"的门：库里的命中都是已核实的
         keys = {h["key"] for h in allhits if h["ns"] == ns and h["verified"]}
+        if ns == "skeleton" and len(keys) > 1:
+            keys = _merge_rxnorm(allhits, keys)
         if len(keys) > 1 and chosen is None:
             ambiguous = (ns, sorted(keys))
             break
@@ -242,6 +291,7 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
 
     if chosen:
         step = "strong_id" if chosen["via"] in ("public_id", "code") else "alias_exact"
+        stripped = chosen["via"] == "alias_stripped"
         # 对得上检查：按纯代号在外部库命中的（名字本身是代号、命中靠代号）
         if chosen["via"] == "code" and own_is_code:
             ok, checks, why = check_hit(idx, chosen, ctx, cfg)
@@ -251,7 +301,7 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
                 return _out(ident, "registry", STATUS_NEW_ENTITY, "", 0.0, log)
         else:
             checks = {"tumor_class": "na", "form": "na"}
-        ident = _identity("matched", chosen["anchor"], step, f"{chosen['via']} 命中 {chosen['name']}", chosen["name"], candidates, checks)
+        ident = _identity("matched", chosen["anchor"], step, f"{chosen['via']} 命中 {chosen['name']}" + ("（去掉了剂型词或盐的后缀词）" if stripped else ""), chosen["name"], candidates, checks)
         if also:
             ident["also"] = sorted(set(also))
         status = STATUS_AUTO_MATCHED

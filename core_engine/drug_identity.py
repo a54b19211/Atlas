@@ -221,7 +221,9 @@ def summarize(res: dict[str, dict], drugs: list[dict], trials_of: dict, idx: Dru
             "trials_with_skeleton_drug": len(skel_trials), "skeleton_version": idx.skeleton.get("version"),
             "non_code_unmatched": len([1 for oid, r in res.items() if r["identity"]["status"] in ("new", "human")
                                        and r["identity"]["anchor"].get("type") != "object" and not code_of(name_of[oid], words)]),
-            "non_code_unmatched_top": [{"name": n, "trials": c} for c, n in unmatched]}
+            "non_code_unmatched_top": [{"name": n, "trials": c} for c, n in unmatched],
+            "human_list": [{"name": name_of[oid], "why": r["identity"]["reason"], "candidates": [c.get("ref") for c in r["identity"]["candidates"]][:6]}
+                           for oid, r in res.items() if r["identity"]["status"] == "human"][:TOP_UNMATCHED]}
 
 
 def write_identity(engine, res: dict[str, dict]) -> int:

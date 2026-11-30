@@ -94,3 +94,26 @@ def test_tumor_of():
 
 def test_library_side_aliases_are_read_leniently_but_the_query_side_is_not():
     assert code_of("Shr a1811") == "" and code_of("Shr a1811", lenient=True) == "SHRA1811"  # 骨架别名里写的是 Shr a1811
+
+
+def test_a_drug_with_a_chembl_node_and_an_rxnorm_ingredient_node_is_one_drug_but_two_chembl_nodes_stay_ambiguous():
+    idx = make_index()
+    idx.skel_names["paclitaxel"] = {"CHEMBL428647", "RXNORM:56946"}  # 骨架里 Paclitaxel 有两个节点，M51 的同名对没有配 RxNorm
+    r = run("Paclitaxel", idx=idx)
+    assert r["identity"]["status"] == "matched" and r["identity"]["anchor"]["node_ids"] == ["CHEMBL428647", "RXNORM:56946"]
+    idx.skel_names["twin2"] = {"CHEMBL1", "CHEMBL2", "RXNORM:9"}
+    assert run("twin2", idx=idx)["identity"]["status"] == "human"
+
+
+def test_dosage_form_words_and_salts_are_stripped_only_when_the_direct_lookup_fails():
+    idx = make_index()
+    idx.skel_names["mitoxantrone hydrochloride"] = {"CHEMBL1417019"}
+    idx.skel_names["mitoxantrone"] = {"CHEMBL58"}
+    r = run("Mitoxantrone Hydrochloride Liposome", idx=idx)  # 去掉 Liposome 后对上 Mitoxantrone Hydrochloride（先不去盐）
+    assert r["identity"]["anchor"]["node_ids"] == ["CHEMBL1417019"] and "去掉" in r["identity"]["reason"]
+    idx.skel_names["huperzine a"] = {"CHEMBL0"}
+    assert run("Huperzine A Controlled-Release Tablets", idx=idx)["identity"]["anchor"]["node_ids"] == ["CHEMBL0"]
+    assert run("Meloxicam Nanocrystal Injection", idx=idx)["identity"]["status"] == "new"  # 骨架里没有就是没有
+    direct = run("Trastuzumab", idx=make_index())
+    assert direct["identity"]["reason"].find("去掉") < 0  # 直接对上的不退这一步
+    assert drug_flow.strip_forms("Dexmedetomidine hydrochloride Microneedles", CFG, CFG["salt_words"]) == "Dexmedetomidine"
