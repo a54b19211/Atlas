@@ -36,11 +36,11 @@ PAGE_LIMIT = 100
 PAGE_RETRIES = 3
 INSERT_BATCH = 1000
 JSON_COLUMNS = ("phases", "collaborators", "conditions", "mesh_ids", "mesh_ancestors", "intervention_types",
-                "interventions", "arm_drugs", "countries", "cn_states")
+                "interventions", "arm_drugs", "countries", "cn_states", "cn_cities")
 MEMBER_COLUMNS = ("nct", "title", "status", "phases", "first_posted", "last_update_posted", "primary_completion",
                   "primary_completion_type", "enrollment", "enrollment_type", "lead_sponsor", "lead_sponsor_norm",
                   "lead_class", "collaborators", "conditions", "mesh_ids", "mesh_ancestors", "intervention_types",
-                  "interventions", "arm_drugs", "countries", "cn_states", "allocation")
+                  "interventions", "arm_drugs", "countries", "cn_states", "cn_cities", "allocation")
 
 
 # ── 盘定义 ────────────────────────────────────────────────────────────
@@ -129,6 +129,7 @@ def member_from_item(item: dict) -> dict:
         "arm_drugs": _dedup(_arm_drug(n) for n in arm_names),
         "countries": sorted({loc["country"] for loc in locs if loc.get("country")}),
         "cn_states": sorted({loc["state"] for loc in locs if loc.get("country") == "China" and loc.get("state")}),
+        "cn_cities": sorted({loc["city"] for loc in locs if loc.get("country") == "China" and loc.get("city")}),  # M32
         "allocation": (facts.get("design_info") or {}).get("allocation"),
     }
 
@@ -499,6 +500,17 @@ def write_sample(engine, pull_id: int, out_dir: Path = Path("/data/tmp")) -> tup
     return path, len(review_rows) + len(picked) + len(new_foreign)
 
 
+def _recompute_regions(engine, census_id: str, out_dir: Path) -> dict:
+    """M32：申办方重算的最后一步，重算属地。这一步出错不让申办方重算失败，但在输出里写明（regions.error）。"""
+    try:
+        from core_engine import regions
+
+        return regions.recompute(engine, census_id, out_dir=out_dir)
+    except Exception as e:  # 不带令牌、连接串，只写错误类型
+        logger.error(f"[census] 属地重算失败：{type(e).__name__}")
+        return {"error": type(e).__name__}
+
+
 def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/tmp")) -> dict:
     """重算申办方表（M7-R1、R3、R4、R8）：最近一份 ok 快照的主申办方 ＋ Atlas 的 org 对象，按规范化名去重；
     判国家（缓存→模型）；数已知试验；按复核规则标 needs_review；整表一个事务写；最后写抽样表。"""
@@ -541,6 +553,7 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
         del r["_trials"]
     _write_sponsors(engine, rows, pull_id)
     sample, sample_rows = write_sample(engine, pull_id, out_dir)
+    regions_out = _recompute_regions(engine, census_id, out_dir)
     return {"census_id": census_id, "pull_id": pull_id, "sponsors": len(rows), "asked_model": asked["asked"],
             "model_failed": asked["failed"], "model_seconds": asked["seconds"],
             "asked_sites": asked_sites["asked"], "sites_failed": asked_sites["failed"],
@@ -549,7 +562,8 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
             # needs_review＝表里实际为真的个数；reviewed_not_flagged＝按规则该标、但已有复核结论所以不标的个数
             "needs_review": sum(r["needs_review"] and r["name_norm"] not in reviewed for r in rows),
             "reviewed_not_flagged": sum(r["needs_review"] and r["name_norm"] in reviewed for r in rows),
-            "sample": str(sample), "sample_rows": sample_rows, "seconds": round(time.time() - started, 1)}
+            "sample": str(sample), "sample_rows": sample_rows, "regions": regions_out,
+            "seconds": round(time.time() - started, 1)}
 
 
 def review(name: str, country: str, evidence: str, engine=None) -> dict:

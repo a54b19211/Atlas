@@ -66,6 +66,7 @@ def test_member_from_item_matches_what_the_card_expects_for_nct06387069():
     assert m["phases"] == ["PHASE3"] and str(m["first_posted"]) == "2024-04-26" and str(m["last_update_posted"]) == "2026-11-24"
     assert "D015470" in m["mesh_ids"] and m["mesh_ancestors"] == ["D007951", "D007938"]
     assert m["cn_states"] == ["Anhui", "Jiangsu"] and m["countries"] == ["China", "United States"]
+    assert isinstance(m["cn_cities"], list)  # M32：中国试验点城市（没有 city 的试验是空列表）
     assert m["arm_drugs"] == ["HMPL-306 Regimen"]  # 只要试验组的臂，去掉冒号前的类型
     assert m["collaborators"] == [{"name": "Co A", "class": "OTHER"}]  # 来自 raw_content（字符串）
     assert m["primary_completion"] == "2031-09" and m["enrollment"] == 316 and m["allocation"] == "RANDOMIZED"
@@ -102,6 +103,7 @@ def test_iter_fabric_records_follows_the_cursor_to_the_end_and_retries_a_failed_
 def cengine(engine):  # noqa: F811
     with engine.begin() as conn:
         conn.exec_driver_sql(V020.read_text(encoding="utf-8"))
+        conn.exec_driver_sql("ALTER TABLE atlas_census_members ADD COLUMN IF NOT EXISTS cn_cities JSONB NOT NULL DEFAULT '[]'::jsonb")  # V039（M32）
     return engine
 
 
