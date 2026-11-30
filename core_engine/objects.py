@@ -162,8 +162,8 @@ def _single_token(text_: str) -> bool:
 
 
 def _abbreviation(text_: str) -> bool:
-    """括号里全大写、只有字母的缩写（AZA、TMZ、HAIC，2–6 个大写字母）：丢掉，不算药，也不记别名（缩写有歧义）。"""
-    return bool(re.fullmatch(r"[A-Z]{2,6}", text_))
+    """括号里只有字母、至少两个大写、不超过 6 个字母的缩写（AZA、TMZ、HAIC、cCRT、SoC、MSCs）：丢掉，不算药，也不记别名（缩写有歧义）。"""
+    return bool(re.fullmatch(r"[A-Za-z]{2,6}", text_)) and sum(c.isupper() for c in text_) >= 2
 
 
 SPLIT_PLUS = re.compile(r"\s*[+;]\s*|\s+(?:plus|combined\s+with)\s+", re.IGNORECASE)
@@ -324,34 +324,46 @@ def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[l
             if a not in d.setdefault("aliases", []):
                 d["aliases"].append(a)
 
+    def process(name, aliases):
+        """处理一段名字。返回 False＝这一段不是药（泛称、方案名、短词），调用方可以去看括号里有没有具体药名；其余返回 True。"""
+        entry = _no_split_entry(name, words)
+        if entry:  # 不拆名单：整段一个药，有代号按代号认
+            if entry.get("code"):
+                add(object_id("drug", "dev_code", entry["code"]), "dev_code", entry["code"], entry["name"], aliases)
+            else:
+                add(object_id("drug", "name", normalize_name(entry["name"])), "name", normalize_name(entry["name"]), entry["name"], aliases)
+            return True
+        norm, generic = normalize_name(name), None
+        if norm in exact:
+            return False
+        if re.search(r"(?<!\S)(?:placebo|sham)(?!\S)", norm):  # 安慰剂（或它的某某药的安慰剂）整段不是试验药；括号里的也不要
+            return True
+        codes = find_dev_codes(name, words)
+        if non_drug and non_drug.search(norm) and not codes:
+            generic = _remainder_drug(norm, non_drug, words, known)
+            if not generic:
+                return False
+            name = generic
+        if codes:
+            for code, fragment in codes:
+                add(object_id("drug", "dev_code", code), "dev_code", code, name if len(codes) == 1 else fragment, aliases)
+            return True
+        generic = generic or clean_generic_name(name, words)
+        if not generic or not re.search(r"[A-Za-z]", generic):  # 去光了、没有字母（7+3 里的 3）
+            return True
+        if generic in regimens:  # 方案缩写不是一个药
+            return False
+        add(object_id("drug", "name", generic), "name", generic, name, aliases)
+        return True
+
     for full_name in names:
         for name, aliases in split_with_aliases(full_name, words):
-            entry = _no_split_entry(name, words)
-            if entry:  # 不拆名单：整段一个药，有代号按代号认
-                if entry.get("code"):
-                    add(object_id("drug", "dev_code", entry["code"]), "dev_code", entry["code"], entry["name"], aliases)
-                else:
-                    add(object_id("drug", "name", normalize_name(entry["name"])), "name", normalize_name(entry["name"]), entry["name"], aliases)
-                continue
-            norm, generic = normalize_name(name), None
-            if norm in exact:
-                continue
-            if re.search(r"(?<!\S)(?:placebo|sham)(?!\S)", norm):  # 安慰剂（或它的某某药的安慰剂）整段不是试验药；Camrelizumab + placebo 拆开后只丢这一段
-                continue
-            codes = find_dev_codes(name, words)
-            if non_drug and non_drug.search(norm) and not codes:
-                generic = _remainder_drug(norm, non_drug, words, known)
-                if not generic:
-                    continue
-                name = generic
-            if codes:
-                for code, fragment in codes:
-                    add(object_id("drug", "dev_code", code), "dev_code", code, name if len(codes) == 1 else fragment, aliases)
-                continue
-            generic = generic or clean_generic_name(name, words)
-            if not generic or generic in regimens or not re.search(r"[A-Za-z]", generic):  # 去光了、方案缩写、没有字母（7+3 里的 3）
-                continue
-            add(object_id("drug", "name", generic), "name", generic, name, aliases)
+            if process(name, aliases) is False:
+                generic_words = {normalize_name(w) for w in words.get("generic_words", [])}
+                for alias in aliases:  # 这一段不是药，括号里写的具体药名（PD-1 antibody (Toripalimab)）留下；简称早已丢掉
+                    if re.match(r"(?i)anti[- ]", alias) or normalize_name(alias) in generic_words:  # anti-VEGF 这类是靶点类别，Optional 这类是说明，都不是具体药名
+                        continue
+                    process(alias, [])
     return sorted(drugs.values(), key=lambda d: d["object_id"]), arm_unknown
 
 

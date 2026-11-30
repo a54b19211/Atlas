@@ -285,3 +285,15 @@ def test_short_words_only_count_when_they_are_the_whole_segment_and_a_specific_d
     assert _drug_ids("anti-PD-1 antibody Toripalimab") == ["drug:name:toripalimab"] and _drug_ids("HAIC Tislelizumab") == ["drug:name:tislelizumab"]
     assert _drug_ids("Immunotherapy sintilimab") == ["drug:name:sintilimab"] and _drug_ids("Probiotics Lactobacillus") == ["drug:name:lactobacillus"]
     assert _drug_ids("PD-1 inhibitor") == []  # 没有具体药名：整段不建
+
+
+def test_a_non_drug_segment_with_a_specific_drug_in_brackets_keeps_the_bracket_drug_but_not_an_abbreviation():
+    assert _drug_ids("PD-1 antibody (Toripalimab)") == ["drug:name:toripalimab"]
+    assert _drug_ids("Immunotherapy (Sintilimab)") == ["drug:name:sintilimab"]
+    assert _drug_ids("VEN (Venetoclax)") == ["drug:name:venetoclax"]
+    assert _drug_ids("CapOx(Capecitabine+ Oxaliplatin)") == ["drug:name:capecitabine", "drug:name:oxaliplatin"]
+    assert _drug_ids("Concurrent chemoradiotherapy (cCRT)") == [] and _drug_ids("Standard of care (SoC)") == []  # 括号里只是简称：不留
+    assert _drug_ids("Neoadjuvant Chemotherapy (NACT)") == [] and _drug_ids("PD-1 inhibitor") == []
+    assert _drug_ids("Targeted Therapy (anti-VEGF)") == [] and _drug_ids("Endocrine Therapy (Optional)") == []  # 靶点类别、说明不是具体药名
+    assert _drug_ids("Placebo (Sintilimab placebo)") == []  # 安慰剂括号里的不要
+    assert _drug_ids("Rivoceranib (Apatinib)") == ["drug:name:rivoceranib"]  # 整段是药：括号里的仍是别名，不另建
