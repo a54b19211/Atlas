@@ -173,11 +173,11 @@ def _drug_ids(name: str) -> list[str]:
 def test_several_drugs_in_one_cell_are_split_and_regimens_and_non_drugs_get_no_drug_object():
     assert objects.split_drug_names("camrelizumab + famitinib") == ["camrelizumab", "famitinib"]
     assert objects.split_drug_names("A; B and C plus D combined with E") == ["A", "B", "C", "D", "E"]
-    assert objects.split_drug_names("Rivoceranib (Apatinib)") == ["Rivoceranib", "Apatinib"]
+    assert objects.split_with_aliases("Rivoceranib (Apatinib)") == [("Rivoceranib", ["Apatinib"])]  # 括号里是另一个叫法，不是第二个药
     assert objects.split_drug_names("PD-1/CTLA-4 bispecific") == ["PD-1/CTLA-4 bispecific"]  # 斜杠不拆
     assert objects.split_drug_names("7+3 regimen") == ["3 regimen"] and _drug_ids("7+3 regimen") == []  # 没有字母的段丢掉，剩下去掉尾词后没有字母的也不建
     assert _drug_ids("camrelizumab + famitinib") == ["drug:name:camrelizumab", "drug:name:famitinib"]
-    assert _drug_ids("Rivoceranib (Apatinib)") == ["drug:name:apatinib", "drug:name:rivoceranib"]
+    assert _drug_ids("Rivoceranib (Apatinib)") == ["drug:name:rivoceranib"]
     assert _drug_ids("SHR-A1811+ Pyrotinib") == ["drug:dev_code:SHRA1811", "drug:name:pyrotinib"]
     assert _drug_ids("PD-1/CTLA-4 bispecific antibody") == ["drug:name:pd 1 ctla 4 bispecific antibody"]
     # 括号里不是单独药名的（I、剂量、多个词）不拆，原来的写法照旧
@@ -195,6 +195,42 @@ def test_several_drugs_in_one_cell_are_split_and_regimens_and_non_drugs_get_no_d
 
 def test_an_abbreviation_in_brackets_is_not_another_drug():
     assert objects.split_drug_names("Azacitidine (AZA)") == ["Azacitidine"]
-    assert objects.split_drug_names("Iparomlimab and Tuvonralimab (QL1706)") == ["Iparomlimab", "Tuvonralimab (QL1706)"]  # 带数字的是代号，不是简称
+    assert objects.split_drug_names("Iparomlimab and Tuvonralimab (QL1706)") == ["Iparomlimab and Tuvonralimab (QL1706)"]  # 不拆名单上的名字整段不拆
     assert _drug_ids("Temozolomide (TMZ)") == ["drug:name:temozolomide"]
     assert _drug_ids("hepatic arterial infusion chemotherapy (HAIC)") == []  # 前面是不是药的写法，简称也不建
+
+
+def test_aliases_in_brackets_no_split_list_and_chemotherapy_with_a_real_drug_name():
+    facts = {"interventions": [{"type": "DRUG", "name": "Rivoceranib (Apatinib)"}],
+             "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": ["Drug: Rivoceranib (Apatinib)"]}]}
+    drugs, _ = objects.test_drugs_of(facts)
+    assert [(d["object_id"], d.get("aliases")) for d in drugs] == [("drug:name:rivoceranib", ["Apatinib"])]  # 一个药、一个可能的另一个叫法
+    plan = objects.trial_plan({"source_id": "clinicaltrials", "version_id": "v", "facts": {**facts, "trial_id": "NCT00000001"}})
+    value = {c["predicate"]: c["value"] for c in plan["claims"]}["trial.test_drugs"]
+    assert value["drugs"] == [{"object_id": "drug:name:rivoceranib", "name": "Rivoceranib", "possible_aliases": ["Apatinib"]}]
+    assert [o["object_id"] for o in plan["extra"] if o["kind"] == "drug"] == ["drug:name:rivoceranib"]  # 不为括号里的名字另建药对象
+    # 代号仍然只跟紧挨着它的那个名字
+    assert _drug_ids("Pembrolizumab and Lenvatinib (E7080)") == ["drug:dev_code:E7080", "drug:name:pembrolizumab"]
+    # 不拆名单：整段一个药，按代号认；括号里写代号也一样；名单外的 and 照拆
+    assert _drug_ids("Iparomlimab and Tuvonralimab") == ["drug:dev_code:QL1706"]
+    assert _drug_ids("Iparomlimab and Tuvonralimab (QL1706)") == ["drug:dev_code:QL1706"]
+    assert _drug_ids("Foo and Bar") == ["drug:name:bar", "drug:name:foo"]
+    assert all(e.get("source") for e in objects.load_drug_words()["no_split"])  # 没有出处的不许加
+    # 含 chemotherapy 的一段：有具体药名只丢泛称
+    assert _drug_ids("Paclitaxel chemotherapy") == ["drug:name:paclitaxel"]
+    assert _drug_ids("Ivonescimab Combined With Chemotherapy") == ["drug:name:ivonescimab"]
+    assert _drug_ids("Neoadjuvant Chemotherapy (NACT)") == [] and _drug_ids("Platinum-based chemotherapy") == [] and _drug_ids("Chemotherapy drug") == []
+    only_known = {"docetaxel"}
+    docetaxel = {"interventions": [{"type": "DRUG", "name": "Docetaxel chemotherapy"}, {"type": "DRUG", "name": "Zzzzzz chemotherapy"}],
+                 "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": ["Drug: Docetaxel chemotherapy", "Drug: Zzzzzz chemotherapy"]}]}
+    assert [d["object_id"] for d in objects.test_drugs_of(docetaxel, known=lambda n: n in only_known)[0]] == ["drug:name:docetaxel"]  # 有别名索引就问它
+
+
+def test_brackets_that_stay_are_not_split_inside_and_a_placebo_dosage_form_is_not_a_drug():
+    assert _drug_ids("QL1706 (bispecific antibody targeting PD-1 and CLTA-4)") == ["drug:dev_code:QL1706"]  # 括号里的 and 不拆
+    assert objects.split_drug_names("Foo (high dose and low dose) + Bar") == ["Foo (high dose and low dose)", "Bar"]
+    for name in ("Placebo capsule", "Placebo tablet", "matching placebo injection"):
+        assert _drug_ids(name) == [], name  # 安慰剂加剂型，不是药
+    for name in ("Placebo for Upadacitinib", "HL-1186 placebo", "HDM1005 injection or placebo"):
+        assert _drug_ids(name) == [], name  # 含 placebo 的一段整段不建（和以前一样）；用加号拆开的才只丢 placebo 那一段
+    assert _drug_ids("HR091506 tablets + placebo of febuxostat tablets") == ["drug:dev_code:HR091506"]

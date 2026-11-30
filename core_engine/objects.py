@@ -92,7 +92,8 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
     return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"],
             "not_codes": doc.get("not_codes", {}), "not_prefixes": doc.get("not_prefixes", {}).get("words", []),
             "mutation_genes": doc.get("mutation_genes", {}).get("words", []),
-            "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", [])}
+            "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", []),
+            "generic_words": doc.get("generic_words", {}).get("words", []), "no_split": doc.get("no_split", {}).get("entries", [])}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -149,52 +150,111 @@ def clean_generic_name(name: str, words: dict | None = None) -> str:
 
 SPLIT_RE = re.compile(r"\s*[+;]\s*|\s+(?:and|plus|combined\s+with)\s+", re.IGNORECASE)
 PAREN_RE = re.compile(r"\(([^()]*)\)")
+_HOLD = "zzns{}zz"    # 不拆名单里的名字，拆之前先用它占位
+_ALIAS = "zzal{}zz"   # 括号里的另一个叫法，拆之前先用它占位
 
 
 def _single_token(text_: str) -> bool:
-    """括号里单独成一个药名的写法：一个词（字母数字连字符），至少连着 3 个字母（Apatinib、SHR-1210）；剂量（100mg）、（I）、多个词的（Vero Cell）都不算。"""
+    """括号里单独成一个名字的写法：一个词（字母数字连字符），至少连着 3 个字母（Apatinib、SHR-1210）；剂量（100mg）、（I）、多个词的（Vero Cell）都不算。"""
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-/.]*", text_)) and bool(re.search(r"[A-Za-z]{3}", text_))
 
 
 def _abbreviation(text_: str) -> bool:
-    """括号里全大写、只有字母的缩写（AZA、TMZ、HAIC、cCRT 以外的 2–6 个大写字母）：是前面那个名字的简称，不是另一个药。"""
+    """括号里全大写、只有字母的缩写（AZA、TMZ、HAIC，2–6 个大写字母）：丢掉，不算药，也不记别名（缩写有歧义）。"""
     return bool(re.fullmatch(r"[A-Z]{2,6}", text_))
 
 
-def split_drug_names(name: str) -> list[str]:
-    """一格里写了几个药的拆开（M10 补丁）：按加号、分号、and、plus、combined with 拆；括号里是一个单独的药名的另算一段
-    （Rivoceranib (Apatinib) → Rivoceranib、Apatinib）；括号里全大写的简称（Azacitidine (AZA)）不另算；斜杠不拆（PD-1/CTLA-4 是一个药）；没有字母的段（7+3 里的 7、3）丢掉。"""
-    s, extra = name or "", []
+def split_with_aliases(name: str, words: dict | None = None) -> list[tuple[str, list[str]]]:
+    """一格里写了几个药的拆开（M10 补丁）→ [(这一段, 括号里的另一个叫法)]。
+    按加号、分号、and、plus、combined with 拆；斜杠不拆（PD-1/CTLA-4 是一个药）；没有字母的段（7+3 里的 7）丢掉。
+    "不拆名单"（drug_words.json 的 no_split）上的名字整段算一个药，不拆。
+    括号里：全大写的缩写丢掉（AZA）；是研发代号的留在原处（代号只跟紧挨着它的那个名字，Lenvatinib (E7080)）；
+    是另一个药名的（Rivoceranib (Apatinib)），是前一个药的另一个叫法，不另算一个药，记在这一段的叫法里（"可能是同一个药"，交给 M52 去对）。"""
+    words = words or load_drug_words()
+    s, held, alias_groups = name or "", [], []
+    for entry in words.get("no_split", []):
+        pat = re.compile(r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in entry["name"].split()) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+
+        def hold(m):
+            held.append(m.group(0))
+            return _HOLD.format(len(held) - 1)
+
+        s = pat.sub(hold, s)
     while True:
         changed = False
 
         def take(m):
             nonlocal changed
             parts = [p.strip() for p in SPLIT_RE.split(m.group(1)) if p.strip()]
-            if parts and all(_single_token(p) or _abbreviation(p) for p in parts):
-                extra.extend(p for p in parts if not _abbreviation(p))  # 简称整个丢掉，前面的名字照旧
-                changed = True
+            if not parts or not all(_abbreviation(p) or (_single_token(p) and not find_dev_codes(p, words)) for p in parts):
+                return m.group(0)
+            changed = True
+            names = [p for p in parts if not _abbreviation(p)]
+            if not names:
                 return " "
-            return m.group(0)
+            alias_groups.append(names)
+            return " " + _ALIAS.format(len(alias_groups) - 1) + " "
 
         s2 = PAREN_RE.sub(take, s)
         if not changed:
             break
         s = s2
-    parts = [p.strip(" ,") for p in SPLIT_RE.split(s)]
-    return [p for p in parts + extra if re.search(r"[A-Za-z]", p)]
+    kept: list[str] = []  # 留在原处的括号（研发代号、多个词的说明）：里面的 and、+ 不拆，先占位
+
+    def mask(m):
+        kept.append(m.group(0))
+        return f"zzpr{len(kept) - 1}zz"
+
+    s = PAREN_RE.sub(mask, s)
+    out: list[tuple[str, list[str]]] = []
+    for part in SPLIT_RE.split(s):
+        aliases = [a for i in re.findall(r"zzal(\d+)zz", part) for a in alias_groups[int(i)]]
+        text_ = re.sub(r"zzal\d+zz", " ", part)
+        text_ = re.sub(r"zzpr(\d+)zz", lambda m: kept[int(m.group(1))], text_)
+        text_ = re.sub(r"zzns(\d+)zz", lambda m: held[int(m.group(1))], text_)
+        text_ = re.sub(r"\s+", " ", text_).strip(" ,")
+        if re.search(r"[A-Za-z]", text_):
+            out.append((text_, aliases))
+        elif aliases and out:  # 只剩括号里的叫法：记在前一段上
+            out[-1][1].extend(aliases)
+    return out
+
+
+def split_drug_names(name: str, words: dict | None = None) -> list[str]:
+    return [seg for seg, _ in split_with_aliases(name, words)]
 
 
 def _phrase_regex(phrases: list[str]) -> re.Pattern | None:
     norm = sorted({normalize_name(x) for x in phrases if normalize_name(x)}, key=len, reverse=True)
-    return re.compile(r"(?:^| )(?:" + "|".join(re.escape(x) for x in norm) + r")(?: |$)") if norm else None
+    return re.compile(r"(?<!\S)(?:" + "|".join(re.escape(x) for x in norm) + r")(?!\S)") if norm else None
 
 
-def test_drugs_of(facts: dict, words: dict | None = None) -> tuple[list[dict], bool]:
+def _no_split_entry(segment: str, words: dict) -> dict | None:
+    """这一段（去掉括号里的内容）整段就是不拆名单上的名字，返回那一行。"""
+    bare = normalize_name(PAREN_RE.sub(" ", segment))
+    return next((e for e in words.get("no_split", []) if normalize_name(e["name"]) == bare), None)
+
+
+def _remainder_drug(norm: str, non_drug: re.Pattern, words: dict, known=None) -> str | None:
+    """含放疗、手术、chemotherapy 这类泛称的一段：去掉泛称和修饰词后，剩下认得出的具体药名就留下那个药（Paclitaxel chemotherapy → paclitaxel），
+    没有具体药名才整段不建。"认得出"：调用方给了 known（名字 → 是否认得，别名索引）就问它；没给，就退一步：剩下的是一个词、至少 5 个字母。"""
+    generic = {normalize_name(w) for w in words.get("generic_words", [])}
+    rest = [t for t in non_drug.sub(" ", norm).split() if t not in generic]
+    if not rest:
+        return None
+    cand = " ".join(rest)
+    if known is not None:
+        return cand if known(cand) else None
+    return cand if len(rest) == 1 and cand.isalpha() and len(cand) >= 5 else None
+
+
+def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[list[dict], bool]:
     """试验组药（M10-R3）：(药对象列表, arm_unknown)。
     取 type 为 EXPERIMENTAL 的臂的 interventionNames（形如 `Drug: HMPL-306 Regimen`），去掉冒号前的类型；只留干预类型为
-    DRUG、BIOLOGICAL、GENETIC 的（类型先按 facts.interventions 里同名的那项，没有就看冒号前的）；名称里是 placebo、放疗、手术这类不是药的写法的去掉；一格里写了几个药的拆开（见 split_drug_names）；化疗方案缩写不建药对象。
-    没有 EXPERIMENTAL 臂：退回全部这三类干预，arm_unknown 为真。名称里有研发代号按 dev_code 认（一个名称几个代号就几个药），
+    DRUG、BIOLOGICAL、GENETIC 的（类型先按 facts.interventions 里同名的那项，没有就看冒号前的）。
+    没有 EXPERIMENTAL 臂：退回全部这三类干预，arm_unknown 为真。一格里写了几个药的拆开（split_with_aliases）；
+    化疗方案缩写（regimens）、放疗手术安慰剂这类不是药的写法（non_drugs）不建药对象，含这类泛称的一段只丢泛称、留下具体药名（known）；
+    括号里的另一个叫法记在这个药的 aliases 里，不另建药对象。名称里有研发代号按 dev_code 认（一个名称几个代号就几个药），
     没有按清洗后的通用名认。"""
     words = words or load_drug_words()
     ivs = [iv or {} for iv in facts.get("interventions") or []]
@@ -213,25 +273,41 @@ def test_drugs_of(facts: dict, words: dict | None = None) -> tuple[list[dict], b
         arm_unknown = True
         names = [iv["name"] for iv in ivs if iv.get("name") and str(iv.get("type") or "").upper() in TEST_DRUG_TYPES]
     drugs: dict[str, dict] = {}
-    non_drug = _phrase_regex(words.get("non_drugs", []))  # 放疗、手术、安慰剂、支持治疗、标准治疗这类：不是药
+    non_drug = _phrase_regex(words.get("non_drugs", []))  # 放疗、手术、安慰剂、支持治疗、标准治疗、chemotherapy 这类：不是药
     regimens = {normalize_name(x) for x in words.get("regimens", [])}  # R-CHOP、FOLFOX 这类化疗方案缩写：不是一个药
+
+    def add(oid, scheme, value, name, aliases):
+        d = drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": scheme, "id_value": value, "name": name})
+        for a in aliases:
+            if a not in d.setdefault("aliases", []):
+                d["aliases"].append(a)
+
     for full_name in names:
-        for name in split_drug_names(full_name):
-            if non_drug and non_drug.search(normalize_name(name)):
+        for name, aliases in split_with_aliases(full_name, words):
+            entry = _no_split_entry(name, words)
+            if entry:  # 不拆名单：整段一个药，有代号按代号认
+                if entry.get("code"):
+                    add(object_id("drug", "dev_code", entry["code"]), "dev_code", entry["code"], entry["name"], aliases)
+                else:
+                    add(object_id("drug", "name", normalize_name(entry["name"])), "name", normalize_name(entry["name"]), entry["name"], aliases)
                 continue
-            generic = clean_generic_name(name, words)
-            if not generic or generic in regimens or not re.search(r"[A-Za-z]", generic):  # 去光了、方案缩写、没有字母（7+3 里的 3）
+            norm, generic = normalize_name(name), None
+            if re.search(r"(?<!\S)(?:placebo|sham)(?!\S)", norm):  # 安慰剂（或它的某某药的安慰剂）整段不是试验药；Camrelizumab + placebo 拆开后只丢这一段
                 continue
             codes = find_dev_codes(name, words)
+            if non_drug and non_drug.search(norm) and not codes:
+                generic = _remainder_drug(norm, non_drug, words, known)
+                if not generic:
+                    continue
+                name = generic
             if codes:
                 for code, fragment in codes:
-                    oid = object_id("drug", "dev_code", code)
-                    drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "dev_code", "id_value": code,
-                                           "name": name if len(codes) == 1 else fragment})
+                    add(object_id("drug", "dev_code", code), "dev_code", code, name if len(codes) == 1 else fragment, aliases)
                 continue
-            oid = object_id("drug", "name", generic)
-            drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "name", "id_value": generic,
-                                   "name": name})
+            generic = generic or clean_generic_name(name, words)
+            if not generic or generic in regimens or not re.search(r"[A-Za-z]", generic):  # 去光了、方案缩写、没有字母（7+3 里的 3）
+                continue
+            add(object_id("drug", "name", generic), "name", generic, name, aliases)
     return sorted(drugs.values(), key=lambda d: d["object_id"]), arm_unknown
 
 
@@ -295,7 +371,8 @@ def trial_plan(item: dict) -> dict | None:
     test_drugs, arm_unknown = test_drugs_of(facts)  # M10-R3 到 R5
     extra += test_drugs
     claims.append({"predicate": "trial.test_drugs",
-                   "value": {"drugs": [{"object_id": d["object_id"], "name": d["name"]} for d in test_drugs],
+                   "value": {"drugs": [{"object_id": d["object_id"], "name": d["name"],
+                                  **({"possible_aliases": d["aliases"]} if d.get("aliases") else {})} for d in test_drugs],
                              "arm_unknown": arm_unknown},
                    "quote": "; ".join(d["name"] for d in test_drugs)})
     conditions = {}  # M10-R6：适应症对象来自 facts.condition_mesh（每项 {id, term}）
@@ -370,7 +447,8 @@ def ask_country(name: str, countries: list[str]) -> dict:
 # ── 写库 ──────────────────────────────────────────────────────────────
 def _upsert_object(conn, obj: dict):
     conn.execute(text("INSERT INTO atlas_objects (object_id, kind, id_scheme, id_value, name) "
-                      "VALUES (:object_id, :kind, :id_scheme, :id_value, :name) ON CONFLICT (object_id) DO NOTHING"), obj)
+                      "VALUES (:object_id, :kind, :id_scheme, :id_value, :name) ON CONFLICT (object_id) DO NOTHING"),
+                 {k: obj[k] for k in ("object_id", "kind", "id_scheme", "id_value", "name")})
 
 
 def _latest(conn, subject_id: str, predicate: str) -> dict | None:
