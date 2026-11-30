@@ -15,11 +15,13 @@ V027 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V027__a
 RULES = {"version": "t", "implied_full_load_until": date(2026, 11, 28)}
 
 
-def accept(no="CXSS2600014", name="注射用卡瑞利珠单抗", seen="2026-11-20T01:00:00Z", **fields):
+def accept(no="CXSS2600014", name="注射用卡瑞利珠单抗", seen="2026-11-20T01:00:00Z", registerkind=None, **fields):
     f = {"受理号": no, "药品名称": name, "药品类型": "治疗用生物制品", "申请类型": "新药", "企业名称": "江苏恒瑞医药股份有限公司;",
          "承办日期": "2026-01-29", **fields}
     return {"source_id": "cde_xxgk", "version_id": "v-" + no + "-a", "first_seen_at": seen,
-            "facts": {"extra": {"companies": ["江苏恒瑞医药股份有限公司"]}, "structured": {"category": "受理品种信息", "fields": f}}}
+            "facts": {"extra": {"companies": ["江苏恒瑞医药股份有限公司"]},
+                      "structured": {"category": "受理品种信息", "fields": f,
+                                     "raw": {} if registerkind is None else {"registerkind": registerkind}}}}
 
 
 def implied(no="JXSB2500132", seen="2026-11-27T10:00:00Z", indication="适应症甲", **fields):
@@ -33,12 +35,20 @@ def test_accept_row_gives_the_object_and_claims_with_the_acceptance_date_as_sour
     assert plan["object"] == {"object_id": "application:cde_accept:CXSS2600014", "kind": "application", "id_scheme": "cde_accept",
                               "id_value": "CXSS2600014", "name": "注射用卡瑞利珠单抗"}
     by = {c["predicate"]: c for c in plan["claims"]}
-    assert set(by) == {"app.drug_name", "app.companies", "app.drug_type", "app.apply_type", "app.accept_date"}  # 受理表里没有注册分类这一栏
+    assert set(by) == {"app.drug_name", "app.companies", "app.drug_type", "app.apply_type", "app.accept_date"}  # 原始数据里没有 registerkind：不写 reg_class（2016 年的早期条目就是这样）
     assert by["app.companies"]["value"] == ["江苏恒瑞医药股份有限公司"] and by["app.companies"]["quote"] == "江苏恒瑞医药股份有限公司;"
     assert by["app.accept_date"]["value"] == "2026-01-29" and by["app.drug_type"]["quote"] == "治疗用生物制品"
     assert all(c["method"] == "registry" and c["source_date"] == "2026-01-29" and c["version_id"] == "v-CXSS2600014-a"
                for c in plan["claims"])
     assert plan["drug_objects"] == []  # 药名里没有研发代号：不挂（R5）
+
+
+def test_reg_class_is_the_registerkind_text_verbatim_and_absent_when_missing_or_empty():
+    reg = lambda **kw: [c for c in applications.application_plan(accept(**kw), RULES)["claims"] if c["predicate"] == "app.reg_class"]  # noqa: E731
+    one = reg(registerkind="1")
+    assert [(c["value"], c["quote"], c["source_date"]) for c in one] == [("1", "1", "2026-01-29")]
+    assert [(c["value"], c["quote"]) for c in reg(registerkind="2.2;2.4")] == [("2.2;2.4", "2.2;2.4")]  # 不拆、不归一
+    assert reg() == [] and reg(registerkind="") == [] and reg(registerkind="  ") == []  # 没有这个键或为空：不写
 
 
 def test_dev_code_in_the_drug_name_points_to_the_drug_and_other_rows_are_skipped():

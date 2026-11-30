@@ -75,10 +75,15 @@ def application_plan(item: dict, rules: dict) -> dict | None:
     if category == ACCEPT:
         accept_date = objects._day(fields.get("承办日期"))
         for predicate, column in (("app.drug_name", "药品名称"), ("app.drug_type", "药品类型"),
-                                  ("app.apply_type", "申请类型"), ("app.reg_class", "注册分类")):
+                                  ("app.apply_type", "申请类型")):
             value = str(fields.get(column) or "").strip()
             if value:
                 claim(predicate, value, value, accept_date)
+        # 注册分类：受理表的 fields 里没有这一栏，原文在原始数据的 registerkind（和默示许可的 lcmsxkRegisterkind 同一套取值）。
+        # 有且不空就原样写（值和 quote 都是原文，"2.2;2.4" 不拆、不归一）；没有（2016 年的早期条目就没有）或空就不写。
+        reg_class = ((structured.get("raw") or {}).get("registerkind"))
+        if reg_class is not None and str(reg_class).strip():
+            claim("app.reg_class", str(reg_class), str(reg_class), accept_date)
         companies = ((item.get("facts") or {}).get("extra") or {}).get("companies")
         if companies:
             claim("app.companies", list(companies), str(fields.get("企业名称") or ""), accept_date)
