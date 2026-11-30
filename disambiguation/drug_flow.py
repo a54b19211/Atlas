@@ -60,7 +60,7 @@ def _strip_tails(name: str, words: dict) -> str:
         s = s[:m.start()].strip()
 
 
-def code_of(name: str, words: dict | None = None) -> str:
+def code_of(name: str, words: dict | None = None, lenient: bool = False) -> str:
     """名字像研发代号就返回去光空格连字符的大写写法，否则空串。比 M10 的 find_dev_codes 宽：SHR A1811、SHR- A1811 也认成 SHRA1811
     （M10 认成 A1811，由项目经理另派人补；补好以后这里的这一步可以保留）。"""
     words = words or load_drug_words()
@@ -69,7 +69,7 @@ def code_of(name: str, words: dict | None = None) -> str:
     if m:
         letters = m.group("l") + (m.group("l2") or "")
         separated = bool(re.search(r"[A-Za-z][\s-]+[A-Za-z0-9]", s))
-        if (separated and not letters.isupper()) or (len(m.group("l")) == 1 and not m.group("l2") and len(m.group("d")) > 7):
+        if (separated and not lenient and not letters.isupper()) or (len(m.group("l")) == 1 and not m.group("l2") and len(m.group("d")) > 7):
             return ""
         code = re.sub(r"[\s-]+", "", s).upper()
         notc = words.get("not_codes", {})

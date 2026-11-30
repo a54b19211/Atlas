@@ -90,3 +90,7 @@ def test_tumor_of():
     assert drug_flow.tumor_of(["D1"], ["D009369"], "", CFG) is True
     assert drug_flow.tumor_of(["D1"], [], "", CFG) is False
     assert drug_flow.tumor_of([], [], "Advanced Solid Tumor", CFG) is True and drug_flow.tumor_of([], [], "Healthy", CFG) is None
+
+
+def test_library_side_aliases_are_read_leniently_but_the_query_side_is_not():
+    assert code_of("Shr a1811") == "" and code_of("Shr a1811", lenient=True) == "SHRA1811"  # 骨架别名里写的是 Shr a1811

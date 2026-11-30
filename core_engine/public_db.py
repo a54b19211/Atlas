@@ -112,7 +112,7 @@ def ncit_rows(records, words: dict):
             norm = normalize_name(n)
             if norm and norm not in seen:
                 seen.add(norm)
-                names.append({"name_norm": norm, "name_compact": code_of(n, words) or None, "code": code})
+                names.append({"name_norm": norm, "name_compact": code_of(n, words, lenient=True) or None, "code": code})
     return list(concepts.values()), names
 
 
@@ -131,12 +131,12 @@ def chembl_rows(db: sqlite3.Connection, words: dict):
         keep.add(r["molregno"])
         norm = normalize_name(r["synonyms"] or "")
         if norm and r["molregno"] in mols:
-            names.append({"name_norm": norm, "name_compact": code_of(r["synonyms"], words) or None, "chembl_id": chembl_of[r["molregno"]]})
+            names.append({"name_norm": norm, "name_compact": code_of(r["synonyms"], words, lenient=True) or None, "chembl_id": chembl_of[r["molregno"]]})
     for k in list(keep):
         m = mols.get(k)
         if m and m["pref_name"]:
             norm = normalize_name(m["pref_name"])
-            names.append({"name_norm": norm, "name_compact": code_of(m["pref_name"], words) or None, "chembl_id": m["chembl_id"]})
+            names.append({"name_norm": norm, "name_compact": code_of(m["pref_name"], words, lenient=True) or None, "chembl_id": m["chembl_id"]})
     genes = {}
     for r in db.execute("SELECT tc.tid, cs.component_synonym FROM target_components tc JOIN component_synonyms cs ON cs.component_id = tc.component_id "
                         "WHERE cs.syn_type = 'GENE_SYMBOL'"):

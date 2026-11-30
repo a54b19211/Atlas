@@ -68,7 +68,7 @@ def load_index(conn, version_id: int | None = None) -> DrugIndex:
         for r in conn.execute(text("SELECT a.alias, a.alias_norm, a.node_id FROM atlas_skel_aliases a JOIN atlas_skel_nodes n "
                                    "ON n.version_id=a.version_id AND n.node_id=a.node_id WHERE a.version_id=:v AND n.kind='drug'"), {"v": v}):
             _add(idx.skel_names, r.alias_norm, r.node_id)
-            _add(idx.skel_compact, code_of(r.alias, words), r.node_id)
+            _add(idx.skel_compact, code_of(r.alias, words, lenient=True), r.node_id)
         for r in conn.execute(text("SELECT chembl_node_id, drugbank_node_id FROM atlas_skel_same_drug WHERE version_id=:v AND status='paired'"), {"v": v}):
             both = [r.chembl_node_id, r.drugbank_node_id]
             idx.pairs[r.chembl_node_id] = idx.pairs[r.drugbank_node_id] = (r.chembl_node_id, both)
@@ -111,7 +111,7 @@ def build_alias_index(engine) -> dict:
                 for kind, name in [("name", it.get("name"))] + [("alias", a) for a in it.get("other_names") or []]:
                     n = normalize_name(name or "")
                     if n:
-                        rows.append({"o": it["drug"], "n": n, "c": code_of(name, words) or None, "k": kind, "id": c.claim_id})
+                        rows.append({"o": it["drug"], "n": n, "c": code_of(name, words, lenient=True) or None, "k": kind, "id": c.claim_id})
         conn.execute(text("DELETE FROM atlas_drug_alias_index"))
         if rows:
             conn.execute(text("INSERT INTO atlas_drug_alias_index (object_id, alias_norm, alias_compact, kind, claim_id) "
