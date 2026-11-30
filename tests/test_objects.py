@@ -297,3 +297,17 @@ def test_a_non_drug_segment_with_a_specific_drug_in_brackets_keeps_the_bracket_d
     assert _drug_ids("Targeted Therapy (anti-VEGF)") == [] and _drug_ids("Endocrine Therapy (Optional)") == []  # 靶点类别、说明不是具体药名
     assert _drug_ids("Placebo (Sintilimab placebo)") == []  # 安慰剂括号里的不要
     assert _drug_ids("Rivoceranib (Apatinib)") == ["drug:name:rivoceranib"]  # 整段是药：括号里的仍是别名，不另建
+
+
+def test_cn_codes_only_apply_to_chinese_drug_names():
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    assert codes("聚维酮K30溶液") == [] and codes("XY-123杂质对照品") == []        # 整条不抽
+    assert codes("抗OX40单抗注射液") == [] and codes("靶向KRAS-123注射液") == [] and codes("重组人P53腺病毒注射液") == []  # 前面紧挨着
+    assert codes("EV71型疫苗") == [] and codes("ACYW135群脑膜炎疫苗") == [] and codes("BC01佐剂注射液") == []      # 后面紧挨着
+    assert codes("抗菌肽PL-18栓") == ["PL18"]                                    # 隔着别的字：照认
+    assert codes("伊匹木单抗N01注射液") == [] and codes("脂肪乳C14-24注射液") == []   # 整个代号在不是代号的名单里
+    assert codes("A82注射液") == ["A82"] and codes("KD01片") == ["KD01"] and codes("NM57S注射液") == ["NM57S"]
+    assert objects.find_dev_codes("RY_SW01细胞注射液") == [("RYSW01", "RY_SW01")]   # 下划线当连字符，名字记 RY_SW01
+    # 没有汉字的药名：三张表和下划线规则都不起作用，结果和以前一样
+    assert codes("anti OX40 K30 EV71") == ["OX40", "K30", "EV71"] and codes("RY_SW01") == ["SW01"]
+    assert codes("N01 type") == ["N01"] and codes("Povidone K30 impurity") == ["K30"]

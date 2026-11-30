@@ -86,6 +86,9 @@ DEV_CODE_FRAGMENT = re.compile(
     r"(?:-\d{1,4}|[A-Za-z]{1,2})?(?![A-Za-z0-9])")
 
 
+CJK_RE = re.compile(r"[一-鿿]")
+
+
 def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
     """读 ontology/drug_words.json：{version, tail_words, tail_patterns}（G2：词表不写死在代码里）。"""
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -95,7 +98,7 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
             "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", []),
             "generic_words": doc.get("generic_words", {}).get("words", []), "no_split": doc.get("no_split", {}).get("entries", []),
             "no_and_words": doc.get("no_and_words", {}).get("words", []), "description_words": doc.get("description_words", {}),
-            "non_drugs_exact": doc.get("non_drugs_exact", {}).get("words", [])}
+            "non_drugs_exact": doc.get("non_drugs_exact", {}).get("words", []), "cn_codes": doc.get("cn_codes", {})}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -119,19 +122,31 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
         s = re.sub(r"(?i)(?<![A-Za-z0-9])(?:" + pat + r")(?![A-Za-z0-9])", " ", s)
     if words.get("mutation_genes"):  # 基因符号加突变名（BRAF V600E）不是代号：两头都不取，药名退回按通用名处理
         s = _mutation_regex(tuple(words["mutation_genes"])).sub(" ", s)
+    # M45（12-01）：药名里有汉字的才用 cn_codes 三张表和下划线规则；没有汉字的（试验的英文药名）一条不变。
+    cn = words.get("cn_codes") if CJK_RE.search(s) else None
+    found = s
+    if cn:
+        if any(w in s for w in cn.get("skip_names", [])):  # 杂质、对照品、试剂盒这类不是药：整条不抽
+            return []
+        found = re.sub(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])", "-", s)  # 下划线按连字符处理（等长替换，位置不变）
+    cn_not = {x.upper() for x in (cn or {}).get("not_codes", [])}
     not_letters = {x.upper() for x in words.get("not_codes", {}).get("letters", [])}
     not_fragments = {x.upper() for x in words.get("not_codes", {}).get("fragments", [])}
     not_prefixes = {x.upper() for x in words.get("not_prefixes", [])}
     out: dict[str, str] = {}
-    for m in DEV_CODE_FRAGMENT.finditer(s):
-        text_ = m.group(0)
+    for m in DEV_CODE_FRAGMENT.finditer(found):
+        text_ = s[m.start():m.end()]  # 名称里的写法（保留下划线）
         if m.group("body"):  # 前缀加空格加字母数字：后面那段本身是 not_codes 里的（FDG F18 里的 F18），整个不当代号
             body = m.group("body").upper()
             if body in not_fragments or re.match(r"[A-Z]*", body).group(0) in not_letters:
                 continue
         if m.group("loose") and m.group("loose") in not_prefixes:  # 前面是给药方式这类词：不并，只取后面那段
             text_ = m.group("body") + text_[m.end("body") - m.start():]
-        code = re.sub(r"[- ]", "", text_).upper()
+        code = re.sub(r"[-_ ]", "", text_).upper()
+        if cn:
+            start = m.end() - len(text_)
+            if code in cn_not or any(s[:start].rstrip().endswith(w) for w in cn.get("before", []))                     or any(s[m.end():].lstrip().startswith(w) for w in cn.get("after", [])):
+                continue
         letters = re.match(r"[A-Z]*", code).group(0)  # 数字前面的字母部分（SHR-A1811 是 SHRA）
         if code in not_fragments or letters in not_letters:  # 不是代号的表（drug_words.json 的 not_codes）：退回按名称认
             continue
