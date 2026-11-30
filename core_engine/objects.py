@@ -91,7 +91,8 @@ def load_drug_words(path: Path = DRUG_WORDS_FILE) -> dict:
     doc = json.loads(path.read_text(encoding="utf-8"))
     return {"version": doc["version"], "tail_words": doc["tail_words"], "tail_patterns": doc["tail_patterns"],
             "not_codes": doc.get("not_codes", {}), "not_prefixes": doc.get("not_prefixes", {}).get("words", []),
-            "mutation_genes": doc.get("mutation_genes", {}).get("words", [])}
+            "mutation_genes": doc.get("mutation_genes", {}).get("words", []),
+            "regimens": doc.get("regimens", {}).get("words", []), "non_drugs": doc.get("non_drugs", {}).get("words", [])}
 
 
 def _tail_regex(words: dict) -> re.Pattern:
@@ -146,10 +147,53 @@ def clean_generic_name(name: str, words: dict | None = None) -> str:
         s = t
 
 
+SPLIT_RE = re.compile(r"\s*[+;]\s*|\s+(?:and|plus|combined\s+with)\s+", re.IGNORECASE)
+PAREN_RE = re.compile(r"\(([^()]*)\)")
+
+
+def _single_token(text_: str) -> bool:
+    """括号里单独成一个药名的写法：一个词（字母数字连字符），至少连着 3 个字母（Apatinib、SHR-1210）；剂量（100mg）、（I）、多个词的（Vero Cell）都不算。"""
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-/.]*", text_)) and bool(re.search(r"[A-Za-z]{3}", text_))
+
+
+def _abbreviation(text_: str) -> bool:
+    """括号里全大写、只有字母的缩写（AZA、TMZ、HAIC、cCRT 以外的 2–6 个大写字母）：是前面那个名字的简称，不是另一个药。"""
+    return bool(re.fullmatch(r"[A-Z]{2,6}", text_))
+
+
+def split_drug_names(name: str) -> list[str]:
+    """一格里写了几个药的拆开（M10 补丁）：按加号、分号、and、plus、combined with 拆；括号里是一个单独的药名的另算一段
+    （Rivoceranib (Apatinib) → Rivoceranib、Apatinib）；括号里全大写的简称（Azacitidine (AZA)）不另算；斜杠不拆（PD-1/CTLA-4 是一个药）；没有字母的段（7+3 里的 7、3）丢掉。"""
+    s, extra = name or "", []
+    while True:
+        changed = False
+
+        def take(m):
+            nonlocal changed
+            parts = [p.strip() for p in SPLIT_RE.split(m.group(1)) if p.strip()]
+            if parts and all(_single_token(p) or _abbreviation(p) for p in parts):
+                extra.extend(p for p in parts if not _abbreviation(p))  # 简称整个丢掉，前面的名字照旧
+                changed = True
+                return " "
+            return m.group(0)
+
+        s2 = PAREN_RE.sub(take, s)
+        if not changed:
+            break
+        s = s2
+    parts = [p.strip(" ,") for p in SPLIT_RE.split(s)]
+    return [p for p in parts + extra if re.search(r"[A-Za-z]", p)]
+
+
+def _phrase_regex(phrases: list[str]) -> re.Pattern | None:
+    norm = sorted({normalize_name(x) for x in phrases if normalize_name(x)}, key=len, reverse=True)
+    return re.compile(r"(?:^| )(?:" + "|".join(re.escape(x) for x in norm) + r")(?: |$)") if norm else None
+
+
 def test_drugs_of(facts: dict, words: dict | None = None) -> tuple[list[dict], bool]:
     """试验组药（M10-R3）：(药对象列表, arm_unknown)。
     取 type 为 EXPERIMENTAL 的臂的 interventionNames（形如 `Drug: HMPL-306 Regimen`），去掉冒号前的类型；只留干预类型为
-    DRUG、BIOLOGICAL、GENETIC 的（类型先按 facts.interventions 里同名的那项，没有就看冒号前的）；名称含 placebo 的去掉。
+    DRUG、BIOLOGICAL、GENETIC 的（类型先按 facts.interventions 里同名的那项，没有就看冒号前的）；名称里是 placebo、放疗、手术这类不是药的写法的去掉；一格里写了几个药的拆开（见 split_drug_names）；化疗方案缩写不建药对象。
     没有 EXPERIMENTAL 臂：退回全部这三类干预，arm_unknown 为真。名称里有研发代号按 dev_code 认（一个名称几个代号就几个药），
     没有按清洗后的通用名认。"""
     words = words or load_drug_words()
@@ -169,18 +213,22 @@ def test_drugs_of(facts: dict, words: dict | None = None) -> tuple[list[dict], b
         arm_unknown = True
         names = [iv["name"] for iv in ivs if iv.get("name") and str(iv.get("type") or "").upper() in TEST_DRUG_TYPES]
     drugs: dict[str, dict] = {}
-    for name in names:
-        if "placebo" in name.lower():
-            continue
-        codes = find_dev_codes(name, words)
-        if codes:
-            for code, fragment in codes:
-                oid = object_id("drug", "dev_code", code)
-                drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "dev_code", "id_value": code,
-                                       "name": name if len(codes) == 1 else fragment})
-            continue
-        generic = clean_generic_name(name, words)
-        if generic:
+    non_drug = _phrase_regex(words.get("non_drugs", []))  # 放疗、手术、安慰剂、支持治疗、标准治疗这类：不是药
+    regimens = {normalize_name(x) for x in words.get("regimens", [])}  # R-CHOP、FOLFOX 这类化疗方案缩写：不是一个药
+    for full_name in names:
+        for name in split_drug_names(full_name):
+            if non_drug and non_drug.search(normalize_name(name)):
+                continue
+            generic = clean_generic_name(name, words)
+            if not generic or generic in regimens or not re.search(r"[A-Za-z]", generic):  # 去光了、方案缩写、没有字母（7+3 里的 3）
+                continue
+            codes = find_dev_codes(name, words)
+            if codes:
+                for code, fragment in codes:
+                    oid = object_id("drug", "dev_code", code)
+                    drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "dev_code", "id_value": code,
+                                           "name": name if len(codes) == 1 else fragment})
+                continue
             oid = object_id("drug", "name", generic)
             drugs.setdefault(oid, {"object_id": oid, "kind": "drug", "id_scheme": "name", "id_value": generic,
                                    "name": name})

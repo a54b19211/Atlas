@@ -162,3 +162,39 @@ def test_gene_plus_mutation_is_not_a_dev_code_on_either_side_but_a_real_prefix_s
         "interventions": [{"type": "DRUG", "name": name}],
         "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": [f"Drug: {name}"]}]})[0]]
     assert drugs("KRAS G12D-EIEs") == ["drug:name:kras g12d eies"]
+
+
+def _drug_ids(name: str) -> list[str]:
+    facts = {"interventions": [{"type": "DRUG", "name": name}],
+             "arm_groups": [{"type": "EXPERIMENTAL", "interventionNames": [f"Drug: {name}"]}]}
+    return [d["object_id"] for d in objects.test_drugs_of(facts)[0]]
+
+
+def test_several_drugs_in_one_cell_are_split_and_regimens_and_non_drugs_get_no_drug_object():
+    assert objects.split_drug_names("camrelizumab + famitinib") == ["camrelizumab", "famitinib"]
+    assert objects.split_drug_names("A; B and C plus D combined with E") == ["A", "B", "C", "D", "E"]
+    assert objects.split_drug_names("Rivoceranib (Apatinib)") == ["Rivoceranib", "Apatinib"]
+    assert objects.split_drug_names("PD-1/CTLA-4 bispecific") == ["PD-1/CTLA-4 bispecific"]  # 斜杠不拆
+    assert objects.split_drug_names("7+3 regimen") == ["3 regimen"] and _drug_ids("7+3 regimen") == []  # 没有字母的段丢掉，剩下去掉尾词后没有字母的也不建
+    assert _drug_ids("camrelizumab + famitinib") == ["drug:name:camrelizumab", "drug:name:famitinib"]
+    assert _drug_ids("Rivoceranib (Apatinib)") == ["drug:name:apatinib", "drug:name:rivoceranib"]
+    assert _drug_ids("SHR-A1811+ Pyrotinib") == ["drug:dev_code:SHRA1811", "drug:name:pyrotinib"]
+    assert _drug_ids("PD-1/CTLA-4 bispecific antibody") == ["drug:name:pd 1 ctla 4 bispecific antibody"]
+    # 括号里不是单独药名的（I、剂量、多个词）不拆，原来的写法照旧
+    assert _drug_ids("HSK47388 tablets (I)") == ["drug:dev_code:HSK47388"] and _drug_ids("Foo (100mg)") == ["drug:name:foo 100mg"]
+    # 化疗方案缩写不是一个药
+    assert _drug_ids("Orelabrutinib + R-CHOP") == ["drug:name:orelabrutinib"]
+    assert _drug_ids("FOLFOX regimen") == [] and _drug_ids("mFOLFOX6") == [] and _drug_ids("XELOX") == [] and _drug_ids("R-CHOP") == []
+    # 放疗、手术、安慰剂、支持治疗、标准治疗这类不是药
+    for name in ("Radiotherapy", "Surgery", "Placebo", "Best supportive care", "Standard of care", "Concurrent chemoradiotherapy",
+                 "GP induction chemotherapy", "Stereotactic body radiotherapy"):
+        assert _drug_ids(name) == [], name
+    assert _drug_ids("Toripalimab plus concurrent chemoradiotherapy") == ["drug:name:toripalimab"]
+    assert _drug_ids("Camrelizumab + placebo") == ["drug:name:camrelizumab"]  # 原来整个名字因含 placebo 被丢掉
+
+
+def test_an_abbreviation_in_brackets_is_not_another_drug():
+    assert objects.split_drug_names("Azacitidine (AZA)") == ["Azacitidine"]
+    assert objects.split_drug_names("Iparomlimab and Tuvonralimab (QL1706)") == ["Iparomlimab", "Tuvonralimab (QL1706)"]  # 带数字的是代号，不是简称
+    assert _drug_ids("Temozolomide (TMZ)") == ["drug:name:temozolomide"]
+    assert _drug_ids("hepatic arterial infusion chemotherapy (HAIC)") == []  # 前面是不是药的写法，简称也不建

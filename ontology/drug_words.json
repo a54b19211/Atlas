@@ -1,6 +1,6 @@
 {
-  "version": "d1.2026-11-30.4",
-  "description": "药名词表（M10）。tail_words、tail_patterns（R5）：没有研发代号的药，按规范化名认之前，先去掉名字结尾的这些词（可连着去几个）；tail_words 是整词或短语（小写，规范化后比），tail_patterns 是正则。not_codes（R4，11-30 加）：长得像研发代号、其实不是的写法，命中的不按代号认药，退回按名称认；letters 是数字前面的字母部分（大写），fragments 是整个片段（去掉连字符和空格，大写）。人写，改了就升版本；往 not_codes 里加，要带一个真实的干预名做例子（examples）。not_prefixes（11-30 补）：代号前面隔着空格的一段大写字母，是给药方式、给药频次这类词的，不并进代号（IV A123 里的 IV），只取后面那段。mutation_genes（11-30 补）：常见的突变基因；基因符号加突变写法（一个字母、数字、一个字母，如 V600E、G12D）的，既不并成代号也不单取突变名，药名退回按通用名处理。",
+  "version": "d1.2026-11-30.5",
+  "description": "药名词表（M10）。tail_words、tail_patterns（R5）：没有研发代号的药，按规范化名认之前，先去掉名字结尾的这些词（可连着去几个）；tail_words 是整词或短语（小写，规范化后比），tail_patterns 是正则。not_codes（R4，11-30 加）：长得像研发代号、其实不是的写法，命中的不按代号认药，退回按名称认；letters 是数字前面的字母部分（大写），fragments 是整个片段（去掉连字符和空格，大写）。人写，改了就升版本；往 not_codes 里加，要带一个真实的干预名做例子（examples）。not_prefixes（11-30 补）：代号前面隔着空格的一段大写字母，是给药方式、给药频次这类词的，不并进代号（IV A123 里的 IV），只取后面那段。mutation_genes（11-30 补）：常见的突变基因；基因符号加突变写法（一个字母、数字、一个字母，如 V600E、G12D）的，既不并成代号也不单取突变名，药名退回按通用名处理。regimens（11-30 补）：化疗方案的缩写，不是一个药，不建药对象。non_drugs（11-30 补）：放疗、手术、安慰剂、支持治疗、标准治疗这类不是药的写法（整词整句匹配），不建药对象。",
   "tail_words": ["regimen", "injection", "for injection", "tablet", "tablets", "capsule", "capsules", "infusion", "dose", "rp3d"],
   "tail_patterns": ["dose \\d+"],
   "not_codes": {
@@ -18,5 +18,19 @@
               "PDGFRA", "FGFR1", "FGFR2", "FGFR3", "FLT3", "JAK2", "NPM1", "ABL1", "CTNNB1", "AKT1", "PTEN", "ESR1", "BRCA1", "BRCA2",
               "SMAD4", "NF1", "MAP2K1", "DNMT3A", "SF3B1", "BTK", "CDK4", "STK11", "KEAP1"],
     "examples": {"BRAF": "BRAF V600E mutation inhibitor", "KRAS": "KRAS G12D-EIEs"}
+  },
+  "regimens": {
+    "words": ["R-CHOP", "CHOP", "R-CHOEP", "CHOEP", "R-CVP", "CVP", "FOLFOX", "mFOLFOX", "mFOLFOX6", "FOLFIRI", "FOLFIRINOX", "mFOLFIRINOX",
+              "FOLFOXIRI", "XELOX", "CAPOX", "CAPEOX", "SOX", "XELIRI", "CAPIRI", "DCF", "FLOT", "ECF", "EOX", "ABVD", "BEACOPP", "escBEACOPP",
+              "EPOCH", "DA-EPOCH-R", "hyper-CVAD", "FLAG-IDA", "TCHP", "TCbHP", "AC-T", "AC-TH", "EC-T", "FEC", "CMF", "GEMOX", "GP", "TP", "EP",
+              "IP", "XP", "SP"],
+    "examples": {"R-CHOP": "Orelabrutinib + R-CHOP", "FOLFOX": "FOLFOX regimen"}
+  },
+  "non_drugs": {
+    "words": ["placebo", "sham", "radiotherapy", "radiation", "radiation therapy", "chemoradiotherapy", "chemoradiation", "brachytherapy",
+              "stereotactic body radiotherapy", "whole brain radiotherapy", "SBRT", "IMRT", "WBRT", "chemotherapy", "surgery", "surgical",
+              "resection", "supportive care", "best supportive care", "standard of care", "standard treatment", "standard therapy",
+              "usual care", "observation", "no treatment", "watchful waiting"],
+    "examples": {"chemoradiotherapy": "Toripalimab plus concurrent chemoradiotherapy", "placebo": "Camrelizumab + placebo"}
   }
 }
