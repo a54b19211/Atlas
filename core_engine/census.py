@@ -340,6 +340,10 @@ def _latest_ok_pull(conn, census_id: str) -> int | None:
 
 
 def _read_inputs(conn, pull_id: int):
+    # M53：全球试验（atlas_global_trials 里不在普查盘的）不算 M7 的"已知试验"，免得全球申办方被送去问模型；表还没建（V030 前）就不过滤
+    has_global = conn.execute(text("SELECT to_regclass('atlas_global_trials') IS NOT NULL")).scalar()
+    not_global_only = ("NOT EXISTS (SELECT 1 FROM atlas_global_trials g WHERE g.nct = substr(sp.subject_id, 11) "
+                       "AND NOT g.in_census)") if has_global else "TRUE"
     members = [{"nct": r.nct, "name": r.lead_sponsor, "norm": r.lead_sponsor_norm, "lead_class": r.lead_class,
                 "countries": r.countries} for r in conn.execute(text(
                     "SELECT nct, lead_sponsor, lead_sponsor_norm, lead_class, countries FROM atlas_census_members "
@@ -353,9 +357,12 @@ def _read_inputs(conn, pull_id: int):
                          "  WHERE predicate = 'trial.site_countries' ORDER BY subject_id, claim_id DESC) "
                          "SELECT sp.subject_id, o.id_scheme, o.id_value, o.name, sc.value AS site_countries "
                          "FROM sp JOIN atlas_objects o ON o.object_id = sp.org_id AND o.kind = 'org' "
-                         "LEFT JOIN sc ON sc.subject_id = sp.subject_id LIMIT 200000"))]
+                         "LEFT JOIN sc ON sc.subject_id = sp.subject_id "
+                         "WHERE " + not_global_only + " LIMIT 200000"))]
     atlas_orgs = [{"name": r.name, "norm": _org_norm(r)} for r in conn.execute(text(
-        "SELECT id_scheme, id_value, name FROM atlas_objects WHERE kind = 'org' LIMIT 200000"))]
+        # M53：只取"有过 org.country 说法"的（Atlas 自己按名问过国家的）；全球试验的申办方对象没有国家说法，不进申办方表
+        "SELECT id_scheme, id_value, name FROM atlas_objects o WHERE kind = 'org' AND EXISTS "
+        "(SELECT 1 FROM atlas_claims c WHERE c.subject_id = o.object_id AND c.predicate = 'org.country') LIMIT 200000"))]
     return members, [t for t in atlas_trials if t["norm"]], [o for o in atlas_orgs if o["norm"]]
 
 

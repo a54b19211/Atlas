@@ -1,0 +1,20 @@
+{
+  "version": "g1.2026-11-30.1",
+  "source_id": "clinicaltrials",
+  "scope": {
+    "study_type": "INTERVENTIONAL",
+    "intervention_types": ["DRUG", "BIOLOGICAL", "GENETIC"],
+    "count_only_types": ["COMBINATION_PRODUCT"]
+  },
+  "quiet_hold_file": "/data/tmp/fabric-quiet-hold",
+  "hold_check_every_pages": 20,
+  "page_limit": 100,
+  "page_interval_seconds": 0.3,
+  "page_timeout_seconds": 60,
+  "page_retries": 3,
+  "stage_batch": 500,
+  "apply_batch": 500,
+  "full": {"max_pages": 2600, "max_items": 260000, "max_seconds": 7200},
+  "incr": {"max_pages": 500, "max_items": 60000, "max_seconds": 2400},
+  "sql_timeout_seconds": 120
+}

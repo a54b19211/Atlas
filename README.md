@@ -88,6 +88,15 @@ cd frontend && npm run dev                      # 页面 http://localhost:5174�
 拉到哪个序号记在 `fabric_pull_state` 表，一页文档和序号在同一个事务里写，中途断了下次接着拉。
 正文变了的文档会把 `extraction_status` 改回 `pending` 等重新抽取（旧的抽取结果保留，和“重新抽取”按钮一样）。
 
+## 全球药物试验（M53）
+
+把底账里 ClinicalTrials 现行版本中的干预性药物试验（干预类型含药物、生物制品、基因治疗）都建成试验对象，带试的药、治的病、申办方；不判全球申办方的国家，不改普查盘。
+
+- `scripts/atlas.sh run core_engine.global_trials scan --full --confirm-quiet`：读 fabric 全量，摘要存暂存表，打印试验数。读之前要确认不在 M42、M43 写库的时段；禁读标记文件 `/data/tmp/fabric-quiet-hold` 在就不读（运行中每 20 页复查）。
+- `... global_trials apply [--redo]`：暂存 → 对象和说法，标"在不在普查盘里"，打印汇总；不读 fabric，药名规则变了用 `--redo` 重洗。
+- `... global_trials update --confirm-quiet`：每周增量（按发布序号读 `/changes`），排在每周普查之后。`status` 只看汇总。
+- 限量、页间隔、标记文件路径在 `ontology/global_trials.json`；表在 V030；接口 `GET /api/global-trials/summary`、`/api/global-trials/{nct}`。
+
 ## 注意
 
 - 来源权威度和合并优先级（`core_engine/agent_config.py`、`db/repository.py` 的 `_SOURCE_PRIORITY`）是按旧站点名写的，
