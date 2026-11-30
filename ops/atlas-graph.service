@@ -1,0 +1,23 @@
+# Atlas 的图数据库（M54）：Neo4j 社区版，容器里跑，只读，只绑本机专用端口 17687。模板，批准后拷到 ~/.config/systemd/user/。
+# 和 WeKnora 的 neo4j（7474、7687）完全分开：不同容器名、不同数据目录、不同端口。
+# 起停：systemctl --user start|stop|restart|status atlas-graph。数据目录 /data/atlas-graph/active 是软链接，由 graph_build switch 改。
+# 口令在 ~/.config/atlas/atlas-graph.env（权限 600，里面一行 NEO4J_AUTH=neo4j/<口令>），不进仓库。
+[Unit]
+Description=Atlas graph (Neo4j Community 2025.10.1 in a container, read-only)
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/atlas/atlas-graph.env
+ExecStartPre=-/usr/bin/docker rm -f atlas-graph
+ExecStart=/usr/bin/docker run --rm --name atlas-graph --user 1000:1000 --memory=4g --memory-swap=4g --cpus 4 \
+  -p 127.0.0.1:17687:7687 -v /data/atlas-graph/active:/data -v /data/atlas-graph/logs:/logs \
+  -e NEO4J_AUTH \
+  -e NEO4J_server_memory_heap_initial__size=1g -e NEO4J_server_memory_heap_max__size=2g -e NEO4J_server_memory_pagecache_size=1g \
+  -e NEO4J_server_databases_default__to__read__only=true -e NEO4J_dbms_usage__report_enabled=false \
+  neo4j:2025.10.1
+ExecStop=/usr/bin/docker stop -t 60 atlas-graph
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

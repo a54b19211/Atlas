@@ -43,3 +43,5 @@ pytest>=8.0                  # 测试框架
 pytest-cov>=5.0              # 覆盖率报告
 pytest-mock>=3.14            # mock 工具
 
+# --- 图数据库驱动（M54，只读查询）---
+neo4j>=5,<7                  # 官方 Python 驱动，Apache 2.0

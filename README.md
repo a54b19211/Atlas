@@ -187,6 +187,19 @@ cd frontend && npm run dev                      # 页面 http://localhost:5174�
 `operation_log`、`entity_merge_queue`、`entity_merge_log`、`entity_identity_merge_proposal`、`agent_run`、`schema_migrations`。
 约定：软删除（`is_deleted`）、不用外键，关联由 `repository.py` 的事务保证。
 
+### 8b. 图（M54）
+
+图数据库是 Atlas 名下单独起的一份 Neo4j 社区版（容器，只读，只绑本机 17687，和 WeKnora 那份分开），**只由建图命令生成**：从骨架表的某一版加说法表整份重建，导成 CSV 再用 `neo4j-admin` 离线导入，切换就是改软链接、重启服务。雷达不连图，只经 `/api/graph/...`。
+
+```
+scripts/atlas.sh run core_engine.graph_build build --skeleton 3.2      # 整份重建一份新图（状态 built），打印点线数、没建的、按规则不画的、未接入的
+scripts/atlas.sh run core_engine.graph_build diff <build_id>           # 和在用的那份比
+scripts/atlas.sh run core_engine.graph_build switch <build_id> --confirm "说明"   # 切换（起不来自动回滚）；purge 清 retired 的；status、audit
+scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场只读查询，语句和结果存档，只给探索用
+```
+
+接口：`/api/graph/drugs/{名字或key}/peers`（同靶点还有谁，同一个基因符号的几个节点合并；ADC 的载荷、抗体的 Fc 受体不算靶点）、`/orgs/{...}/activity`、`/drugs/{...}/timeline`；`phase3-history` 等 M11 定口径。每个响应带建图日期、骨架版本，每一行带各步出处。规则在 `ontology/graph.json`；服务模板在 `ops/atlas-graph.service`（装之前项目经理批）。
+
 ### 已知的坑
 
 - 交叉验证自动通过（第二次命中同一 `dict_id` 就 `auto_approved`）没有置信度门槛，可能放过误合并。

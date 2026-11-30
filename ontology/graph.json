@@ -1,0 +1,34 @@
+{
+  "version_rules": "g1.2026-11-30.1",
+  "image": "neo4j:2025.10.1",
+  "skeleton_dates": {"OptimusKG 3.2": "2026-09-09"},
+  "source_order": ["reviewed", "licensed", "public_db", "registry", "model"],
+  "phase_order": ["NA", "EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4"],
+  "model_share_limit": 0.3,
+  "not_target": {
+    "adc_types": ["Antibody drug conjugate"],
+    "antibody_types": ["Antibody", "Antibody drug conjugate"],
+    "antibody_name_suffix": "mab",
+    "payload_mechanisms": ["tubulin inhibitor", "80s ribosome inhibitor", "dna topoisomerase i inhibitor", "elongation factor 2 inhibitor"],
+    "fc_effector_symbol_patterns": ["^FCGR[0-9]", "^FCGRT$", "^C1Q[ABC]$", "^C1[RS]$"],
+    "fc_effector_only_source": ["DRUG_BANK"]
+  },
+  "trial_predicates": ["trial.phase", "trial.status", "trial.first_posted", "trial.sponsor", "trial.sponsor_class",
+                       "trial.test_drugs", "trial.conditions", "trial.condition_ancestors"],
+  "drug_identity_predicate": "drug.identity",
+  "drug_target_predicates": ["drug.target.nci", "drug.target.chembl", "drug.target.model", "drug.target.reviewed", "drug.target.licensed"],
+  "drug_target_skip": ["drug.target.skeleton"],
+  "pending": [
+    {"name": "注册申请—申请人线", "owner": "M46", "need": null, "note": "申请人现在只有公司名文字，等上市药企名单把公司认成机构对象"},
+    {"name": "监管事件", "owner": "M20", "need": null},
+    {"name": "交易", "owner": "M29", "need": null},
+    {"name": "属于集团（BELONGS_TO_GROUP）", "owner": "M46", "need": null},
+    {"name": "位于地区（LOCATED_IN）", "owner": "M32", "need": null},
+    {"name": "疑似同一个（MAYBE_SAME）", "owner": "M52/M32", "need": null, "note": "结构线，只给人看，不参与归并和计数"}
+  ],
+  "predicate_needs": [
+    {"name": "药认到骨架药（drug.identity）", "owner": "M52", "predicate": "drug.identity"},
+    {"name": "骨架外药的靶点线（drug.target.*）", "owner": "M24", "predicate": "drug.target.%"},
+    {"name": "试验的适应症上级编号（trial.condition_ancestors）", "owner": "M53", "predicate": "trial.condition_ancestors"}
+  ]
+}

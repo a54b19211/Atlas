@@ -94,6 +94,16 @@ class _AppSettings(BaseSettings):
     FABRIC_API_URL: str = "http://127.0.0.1:8000"
     FABRIC_READ_TOKEN: str = ""
 
+    # ======================== 图数据库（M54，Atlas 名下单独起的 Neo4j，只读；建图见 core_engine/graph_build.py）========================
+    GRAPH_BOLT_URL: str = ""                      # 例 bolt://127.0.0.1:17687；只有 graph_query.py 用
+    GRAPH_USER: str = "neo4j"
+    GRAPH_PASSWORD: str = ""
+    GRAPH_DATA_ROOT: str = "/data/atlas-graph"    # builds/<build_id>/{csv,data,logs}，active、previous 两个软链接
+    GRAPH_IMAGE: str = ""                         # 留空用 ontology/graph.json 里的镜像
+    GRAPH_SERVICE: str = "atlas-graph"            # systemd --user 的服务名
+    GRAPH_IMPORT_PREFIX: str = "atlas-graph-import"   # 导入用的临时容器名前缀
+    GRAPH_QUERY_BUILD: int = 0                    # 非 0：查询读这一份（自测用）；0 读在用的那份
+
     # 管理接口口令（Authorization: Bearer ...）；留空则管理接口一律拒绝
     ATLAS_ADMIN_TOKEN: str = ""
 
