@@ -145,7 +145,7 @@ def test_different_drops_the_pair_from_pending_and_never_changes_count(world):
 def test_pending_counts_equal_the_three_kinds_and_rows_sorted_by_trials(world):
     eng, org = world
     p = J.pending(engine=eng)
-    assert p["counts"] == {"country": 1, "same_drug": 1, "not_drug_name": 1, "total": 3}
+    assert p["counts"] == {"country": 1, "same_drug": 1, "not_drug_name": 1, "same_company": 0, "total": 3}
     assert [r["kind"] for r in p["rows"]][0] in ("country", "same_drug")  # 各 2、3 个试验里有试验的在前，没试验的"不是药名"在后
     assert p["rows"][-1]["kind"] == "not_drug_name" and p["rows"][-1]["trials"] == 0
     country = [r for r in p["rows"] if r["kind"] == "country"][0]
@@ -170,3 +170,78 @@ def test_claims_table_still_refuses_updates(world):
     with pytest.raises(Exception):
         with eng.begin() as c:
             c.execute(text("UPDATE atlas_claims SET quote='x'"))
+
+
+# ── 两家公司（M66）────────────────────────────────────────────────────
+CN, EN, GRP = "org:cn_name:苏州宜联生物医药有限公司", "org:registry_name:medilink therapeutics suzhou", "org:cn_name:宜联集团"
+
+
+@pytest.fixture
+def companies(world):
+    eng, org = world
+    with eng.begin() as c:
+        obj(c, CN, "org", "苏州宜联生物医药有限公司")
+        obj(c, EN, "org", "MediLink Therapeutics (Suzhou)")
+        obj(c, GRP, "org", "宜联集团")
+        obj(c, "org:cn_name:甲", "org", "甲")
+        obj(c, "org:cn_name:乙", "org", "乙")
+        claim(c, "trial:nct:NCT1", "trial.sponsor", {"object_id": EN, "name": "x"})  # 英文那边有一个试验（下面两条 app.company_ref 借试验对象当受理号用，只看谓词）
+        claim(c, "trial:nct:NCT2", "app.company_ref", [CN])
+        claim(c, "trial:nct:NCT3", "app.company_ref", [CN, GRP])
+        cand = {"object_id": EN, "status": "待人核", "source": "same_drug_bridge", "score": 0.9, "reason": "同一个药 YL201", "evidence": "受理号 CXSL1"}
+        claim(c, CN, "org.same_as_candidate", cand)
+        claim(c, GRP, "org.member_of_candidate", {"group": GRP, "status": "待人核", "source": "prefix"})
+        claim(c, "org:cn_name:甲", "org.same_as_candidate", {"object_id": "org:cn_name:乙", "status": "待人核", "source": "model"})
+    return eng
+
+
+def test_company_candidates_are_listed_with_source_and_impact(companies):
+    eng = companies
+    p = J.pending(kind="same_company", engine=eng)
+    rows = {r["object"]["id"]: r for r in p["rows"]}
+    assert p["counts"]["same_company"] == 3 and len(p["rows"]) == 3
+    bridge = rows[CN]
+    assert bridge["source"] == "same_drug_bridge" and bridge["relation"] == "same" and {bridge["other"]["id"]} == {EN}
+    assert bridge["applications"] == 2 and bridge["trials"] == 1  # CXSL1、CXSL2 两个受理号；英文那边的试验 NCT1
+    assert J.pending(engine=eng)["counts"]["total"] == 3 + 3 and J.pending(kind="country", engine=eng)["counts"]["same_company"] == 3
+
+
+def test_same_company_merges_keeping_the_chinese_object_and_revoke_restores_the_candidate(companies):
+    eng = companies
+    before = n_claims(eng)
+    out = J.apply("same_company", engine=eng, org_a=EN, org_b=CN, verdict="same", note="同药桥 YL201 核过了", by="专家")
+    assert out["merged"] == {"from": EN, "into": CN}  # 默认留中文
+    v, m = effective(eng, EN, "org.same_as")
+    assert m == "reviewed" and v["anchor"]["object_id"] == CN and v["by"] == "专家"
+    assert effective(eng, CN, "org.same_as_candidate")[0]["status"] == J.CONFIRMED_SAME
+    assert J.pending(kind="same_company", engine=eng)["counts"]["same_company"] == 2
+    assert n_claims(eng) > before
+    rv = J.do_revoke(engine=eng, judgment_id=out["judgment_id"], note="点错", by="专家")
+    assert effective(eng, EN, "org.same_as")[0]["anchor"] is None
+    assert effective(eng, CN, "org.same_as_candidate")[0]["status"] == "待人核" and J.pending(kind="same_company", engine=eng)["counts"]["same_company"] == 3
+    assert rv["ok"] and J.trail(kind="same_company", engine=eng)["rows"][0]["action"] == "revoke"
+
+
+def test_different_company_leaves_the_list_and_subsidiary_writes_member_of_but_never_merges(companies):
+    eng = companies
+    J.apply("same_company", engine=eng, org_a="org:cn_name:甲", org_b="org:cn_name:乙", verdict="different", note="不是", by="专家")
+    assert J.pending(kind="same_company", engine=eng)["counts"]["same_company"] == 2
+    out = J.apply("same_company", engine=eng, org_a=CN, org_b=GRP, verdict="subsidiary", parent=GRP, note="年报写明是子公司", by="专家")
+    assert out["member_of"] == {"child": CN, "parent": GRP}
+    assert effective(eng, CN, "org.member_of")[0]["group"] == GRP
+    with pytest.raises(J.JudgmentError) as e:  # 母子不能再并成一家
+        J.apply("same_company", engine=eng, org_a=CN, org_b=GRP, verdict="same", note="x", by="专家")
+    assert e.value.code == "parent_child"
+    with pytest.raises(J.JudgmentError) as e:
+        J.apply("same_company", engine=eng, org_a=CN, org_b=GRP, verdict="subsidiary", note="x", by="专家")
+    assert e.value.code == "parent_required"
+
+
+def test_same_company_merge_then_subsidiary_refused_and_a_merge_chain_follows_to_the_main(companies):
+    eng = companies
+    J.apply("same_company", engine=eng, org_a=EN, org_b=CN, verdict="same", note="x", by="专家")
+    with pytest.raises(J.JudgmentError) as e:
+        J.apply("same_company", engine=eng, org_a=EN, org_b=CN, verdict="subsidiary", parent=CN, note="x", by="专家")
+    assert e.value.code == "already_same"
+    J.apply("same_company", engine=eng, org_a=GRP, org_b=EN, verdict="same", keep=GRP, note="并到集团", by="专家")
+    assert effective(eng, EN, "org.same_as")[0]["anchor"]["object_id"] == CN  # EN 已并到 CN，不被重复改写

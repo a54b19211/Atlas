@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 SQL_TIMEOUT = "30s"
 KIND_COUNTRY, KIND_SAME_DRUG = "country", "same_drug"
-PENDING_KINDS = ("country", "same_drug", "not_drug_name")
+PENDING_KINDS = ("country", "same_drug", "not_drug_name", "same_company")
 PENDING_STATUS = "待人核"
 CONFIRMED_SAME, CONFIRMED_DIFFERENT, REVOKED_STATUS = "已确认同一个", "确认不同", "已撤销"
 MAX_CHAIN = 5
@@ -258,8 +258,10 @@ def judge_same_drug(conn, *, drug_a: str, drug_b: str, verdict: str, keep: str |
 # ── 撤销 ──────────────────────────────────────────────────────────────
 def _effect_is_latest(conn, j: dict, jid: int) -> bool:
     """这条判断的效力说法现在还是各自谓词上最新一条（没被后来的判断盖掉），才许撤。"""
-    checks = []
-    if j["kind"] == KIND_COUNTRY:
+    checks = [(c["subject"], c["predicate"]) for c in j.get("checks") or []]  # 新种类的判断自己记要查哪几条
+    if checks:
+        pass
+    elif j["kind"] == KIND_COUNTRY:
         checks.append((j["object"], "org.country"))
     else:
         if j["action"] == "confirm":
@@ -307,16 +309,11 @@ def revoke(conn, *, judgment_id: int, note: str, by: str, **_) -> dict:
         restored.append({"predicate": "org.country"})
     else:
         for r in j["restore"]:
-            if r["predicate"] == "drug.identity":
-                v = r["value"] or {"anchor": {"type": "new"}, "status": "human", "step": "review", "reason": "人工判断已撤销，回到待人核",
-                                   "matched_name": "", "candidates": [], "checks": {"tumor_class": "na", "form": "na"}}
-                _insert(conn, r["subject"], "drug.identity", {**v, "restored_by": rid}, note, method=r["method"])
-            else:
-                v = r["value"] or {"object_id": [s for s in j["target"]["pair"] if s != r["subject"]][0], "status": REVOKED_STATUS}
-                _insert(conn, r["subject"], "drug.possibly_same", {**v, "restored_by": rid}, note, method=r["method"])
+            v = r["value"] or _blank(r["predicate"], r["subject"], j)
+            _insert(conn, r["subject"], r["predicate"], {**v, "restored_by": rid}, note, method=r["method"])
             restored.append({"predicate": r["predicate"], "subject": r["subject"]})
     out = {"judgment_id": rid, "revokes": judgment_id, "restored": restored,
-           "affected": {"scope": "org" if j["kind"] == KIND_COUNTRY else "drug", "object_id": j["object"],
+           "affected": {"scope": "drug" if j["kind"] == KIND_SAME_DRUG else "org", "object_id": j["object"],
                         "trials_n": (j.get("effects") or {}).get("trials", 0), "trials": []}}
     if before_n is not None:
         out.update(drug_count_before=before_n, drug_count_after=drug_count(conn))
@@ -326,8 +323,155 @@ def revoke(conn, *, judgment_id: int, note: str, by: str, **_) -> dict:
     return out
 
 
+def _blank(predicate: str, subject: str, j: dict) -> dict:
+    """撤销时，被盖掉的位置原来什么都没有：还原成一条读侧会当作"没有结论"的说法。"""
+    other = [x for x in (j.get("target") or {}).get("pair", []) if x != subject]
+    if predicate == "drug.identity":
+        return {"anchor": {"type": "new"}, "status": "human", "step": "review", "reason": "人工判断已撤销，回到待人核",
+                "matched_name": "", "candidates": [], "checks": {"tumor_class": "na", "form": "na"}}
+    if predicate == "drug.possibly_same":
+        return {"object_id": other[0] if other else None, "status": REVOKED_STATUS}
+    if predicate == "org.same_as":
+        return {"anchor": None, "evidence_kind": "revoked"}
+    if predicate == "org.member_of":
+        return {"group": None, "evidence_kind": "revoked"}
+    if predicate == "org.member_of_candidate":
+        return {"group": (j.get("target") or {}).get("parent"), "status": REVOKED_STATUS}
+    return {"object_id": other[0] if other else None, "status": REVOKED_STATUS}
+
+
+# ── 两家公司（M66 接进来）：同一家 / 不是 / 是子公司 ───────────────────
+KIND_SAME_COMPANY = "same_company"
+CONFIRMED_PARENT = "已确认母子"
+CONFIRMED_CHILD = "已确认子公司"
+SOURCE_ORDER = {"same_drug_bridge": 0, "same_record_ids": 1, "model": 2, "dict_alias": 3, "prefix": 4}  # 同药桥排最前
+BRIDGE_FIRST = True  # 清单里同药桥的公司候选排在所有行最前；产品要改成只在公司候选里靠前，把它改 False
+
+
+def org_apps(conn, org_ids: list[str]) -> dict[str, int]:
+    """公司对象 -> 挂着它的受理号个数（每个受理号取最新一条 app.company_ref，值是公司对象号列表；M66 写）。没有这条说法就是空。"""
+    rows = conn.execute(text(
+        "SELECT e, count(*) FROM (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims "
+        "WHERE predicate = 'app.company_ref' ORDER BY subject_id, claim_id DESC) s, "
+        "jsonb_array_elements_text(CASE WHEN jsonb_typeof(s.value) = 'array' THEN s.value ELSE '[]'::jsonb END) e "
+        "WHERE e = ANY(:o) GROUP BY e"), {"o": org_ids}).all()
+    return {r[0]: int(r[1]) for r in rows}
+
+
+def _org_main(conn, org_id: str) -> str:
+    """公司若已并到别的对象上（org.same_as 最新一条有主对象），顺着找到最后那个（最多 5 步）。"""
+    seen = [org_id]
+    for _ in range(MAX_CHAIN):
+        row = _latest(conn, seen[-1], "org.same_as")
+        nxt = (((row or {}).get("value") or {}).get("anchor") or {}).get("object_id")
+        if nxt and nxt not in seen:
+            seen.append(nxt)
+        else:
+            break
+    return seen[-1]
+
+
+def _group_of(conn, org_id: str) -> str | None:
+    row = _latest(conn, org_id, "org.member_of")
+    return ((row or {}).get("value") or {}).get("group")
+
+
+def default_keep_org(conn, a: dict, b: dict) -> str:
+    """默认留谁：中文名对象（org:cn_name）；都是或都不是，留试验加受理号多的；再一样留名字短的。人可以换。"""
+    ids = [a["object_id"], b["object_id"]]
+    t, ap = org_trials(conn, ids), org_apps(conn, ids)
+    key = lambda o: (not o["object_id"].startswith("org:cn_name:"), -(len(t.get(o["object_id"], [])) + ap.get(o["object_id"], 0)),  # noqa: E731
+                     len(o["name"] or o["id_value"]), o["object_id"])
+    return sorted((a, b), key=key)[0]["object_id"]
+
+
+def _cand_pair(conn, a: str, b: str, status: str, jid: int, by: str, at: str, note: str) -> None:
+    for subj, other in ((a, b), (b, a)):
+        _insert(conn, subj, "org.same_as_candidate", {"object_id": other, "status": status, "by": by, "at": at, "judgment_id": jid,
+                                                      "evidence": note}, note)
+
+
+def judge_same_company(conn, *, org_a: str, org_b: str, verdict: str, keep: str | None = None, parent: str | None = None,
+                       note: str, by: str, expect_claim_id: int | None = None, **_) -> dict:
+    note = _need_note(note, by)
+    if verdict not in ("same", "different", "subsidiary"):
+        raise JudgmentError("bad_verdict", "verdict 只能是 same、different 或 subsidiary")
+    if org_a == org_b:
+        raise JudgmentError("same_object", "两个编号是同一个对象")
+    a, b = _object(conn, org_a, "org"), _object(conn, org_b, "org")
+    pair = [org_a, org_b]
+    restore = [{"subject": x, "predicate": "org.same_as_candidate", **_snap(_latest(conn, x, "org.same_as_candidate"), "model")} for x in pair]
+    checks = [{"subject": x, "predicate": "org.same_as_candidate"} for x in pair]
+    judged, other, target, effects, effect = org_a, org_b, {"verdict": verdict, "pair": pair}, {}, None
+    if verdict == "same":
+        keep = keep or default_keep_org(conn, a, b)
+        if keep not in pair:
+            raise JudgmentError("bad_keep", "keep 要是这两家之一")
+        loser = org_b if keep == org_a else org_a
+        main = _org_main(conn, keep)
+        if main == _org_main(conn, loser):
+            raise JudgmentError("already", "已经并在一起了")
+        if main == loser:
+            raise JudgmentError("cycle", "留下的那家已经并到另一家上了，会绕成圈；请反过来选")
+        loser = _org_main(conn, loser)  # 被并的那家若已并到别的主对象上，挪的是它的主对象，旧的并法不动
+        if _group_of(conn, loser) in (keep, main) or _group_of(conn, keep) in (loser, _org_main(conn, loser)):
+            raise JudgmentError("parent_child", "这两家已记为母子，不能并成一家；先撤销母子再判")
+        prev = _latest(conn, loser, "org.same_as")
+        if expect_claim_id is not None and (prev["claim_id"] if prev else None) != expect_claim_id:
+            raise JudgmentError("changed", "这家公司刚被别人改过，请刷新再看")
+        judged, other = loser, keep
+        target.update(keep=keep, main=main)
+        restore.append({"subject": loser, "predicate": "org.same_as", **_snap(prev, "registry")})
+        checks.append({"subject": loser, "predicate": "org.same_as"})
+        effect = ("org.same_as", loser, {"anchor": {"type": "object", "object_id": main}, "evidence_kind": "reviewed", "evidence_ref": note, "by_rule": False})
+    elif verdict == "subsidiary":
+        if parent not in pair:
+            raise JudgmentError("parent_required", "要写明哪一家是集团（parent）")
+        child = org_b if parent == org_a else org_a
+        group = _org_main(conn, parent)
+        if _org_main(conn, child) == group:
+            raise JudgmentError("already_same", "这两家已并成一家，不能再记母子；先撤销合并")
+        prev = _latest(conn, child, "org.member_of")
+        if ((prev or {}).get("value") or {}).get("group") == group:
+            raise JudgmentError("already", "已经记过母子了")
+        if _group_of(conn, group) == _org_main(conn, child):
+            raise JudgmentError("cycle", "对方已记为你的子公司，会绕成圈")
+        judged, other = child, parent
+        target.update(parent=group, child=child)
+        restore += [{"subject": child, "predicate": "org.member_of", **_snap(prev, "registry")},
+                    {"subject": child, "predicate": "org.member_of_candidate", **_snap(_latest(conn, child, "org.member_of_candidate"), "model")}]
+        checks += [{"subject": child, "predicate": "org.member_of"}, {"subject": child, "predicate": "org.member_of_candidate"}]
+        effect = ("org.member_of", child, {"group": group, "evidence_kind": "reviewed", "evidence_ref": note})
+    ids = [judged]
+    t, ap = org_trials(conn, ids), org_apps(conn, ids)
+    effects = {"trials": len(t.get(judged, [])), "applications": ap.get(judged, 0)}
+    jv = {"kind": KIND_SAME_COMPANY, "action": {"same": "confirm", "different": "deny", "subsidiary": "confirm"}[verdict], "by": by,
+          "at": _now(), "note": note, "object": judged, "other": other, "target": target, "restore": restore, "checks": checks,
+          "effects": effects}
+    jid = _insert(conn, judged, "human.judgment", jv, note)
+    if effect:
+        pred, subj, val = effect
+        _insert(conn, subj, pred, {**val, "by": by, "at": jv["at"], "judgment_id": jid}, note)
+    status = {"same": CONFIRMED_SAME, "different": CONFIRMED_DIFFERENT, "subsidiary": CONFIRMED_PARENT}[verdict]
+    _cand_pair(conn, org_a, org_b, status, jid, by, jv["at"], note)
+    if verdict == "subsidiary":
+        _insert(conn, judged, "org.member_of_candidate", {"group": target["parent"], "status": CONFIRMED_CHILD, "by": by, "at": jv["at"],
+                                                          "judgment_id": jid}, note)
+    out = {"judgment_id": jid, "affected": {"applications_n": effects["applications"], "trials_n": effects["trials"], "scope": "org",
+                                            "object_id": judged, "trials": t.get(judged, [])[:500]}}
+    if verdict == "same":
+        out["merged"] = {"from": judged, "into": target["main"]}
+    if verdict == "subsidiary":
+        out["member_of"] = {"child": judged, "parent": target["parent"]}
+    return out
+
+
+def _snap(row: dict | None, default_method: str) -> dict:
+    return {"value": (row or {}).get("value"), "method": (row or {}).get("method") or default_method}
+
+
 # 判断种类表：M66 的公司判断（同一家/不是/子公司）在这里加一项，写入、撤销、留痕、清单的外壳不变。
-JUDGMENT_KINDS = {KIND_COUNTRY: judge_country, KIND_SAME_DRUG: judge_same_drug}
+JUDGMENT_KINDS = {KIND_COUNTRY: judge_country, KIND_SAME_DRUG: judge_same_drug, KIND_SAME_COMPANY: judge_same_company}
 
 
 def apply(kind: str, engine=None, **kw) -> dict:
@@ -383,7 +527,9 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
         ot = org_trials(conn, [f"org:registry_name:{o['name_norm']}" for o in orgs]) if kind in (None, "country") else {}
         dids = sorted({x for p in pairs for x in p} | {u["subject_id"] for u in unsure})
         dt = drug_trials(conn, dids) if kind != "country" else {}
-    counts = {"country": len(orgs), "same_drug": len(pairs), "not_drug_name": len(unsure)}
+    companies = _company_candidates(engine or get_engine()) if kind in (None, "same_company") else None
+    counts = {"country": len(orgs), "same_drug": len(pairs), "not_drug_name": len(unsure),
+              "same_company": len(companies) if companies is not None else _company_count(engine or get_engine())}
     counts["total"] = sum(counts.values())
 
     def row(k, oid, name, other, other_name, reason, ncts):
@@ -401,8 +547,51 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "not_drug_name"):
         for u in unsure:
             rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, u["reason"] or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
+    rows += companies or []
     rows.sort(key=lambda r: (-r["trials"], r["object"]["name"] or "", r["object"]["id"]))
     return {"counts": counts, "rows": rows[:limit]}
+
+
+def _company_pairs(conn) -> dict:
+    """待人核的公司候选对。M66 写两种说法：org.same_as_candidate（值 {object_id, status, source, score, reason, evidence}，是不是同一家）
+    和 org.member_of_candidate（值 {group, status, source, reason, evidence}，是不是子公司）。每个对象取最新一条，状态是待人核的才算；
+    同一对两边都写了，留来源靠前的那条。返回 {(对象, 对方, 关系): 值}，关系是 same 或 member_of（对象是子公司）。"""
+    out = {}
+    for pred, field, rel in (("org.same_as_candidate", "object_id", "same"), ("org.member_of_candidate", "group", "member_of")):
+        for subj, v in conn.execute(text(
+                "SELECT subject_id, value FROM (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate = :p "
+                "ORDER BY subject_id, claim_id DESC) t WHERE value->>'status' = :s"), {"p": pred, "s": PENDING_STATUS}):
+            other = v.get(field)
+            if not other:
+                continue
+            key = (tuple(sorted((subj, other))), rel) if rel == "same" else ((subj, other), rel)
+            old = out.get(key)
+            if old is None or SOURCE_ORDER.get(v.get("source"), 9) < SOURCE_ORDER.get(old[2].get("source"), 9):
+                out[key] = (subj, other, v)
+    return out
+
+
+def _company_count(engine) -> int:
+    with engine.connect() as conn:
+        _timeout(conn)
+        return len(_company_pairs(conn))
+
+
+def _company_candidates(engine) -> list[dict]:
+    with engine.connect() as conn:
+        _timeout(conn)
+        pairs = list(_company_pairs(conn).items())
+        ids = sorted({x for _, (a, b, _v) in pairs for x in (a, b)})
+        names = {r[0]: r[1] for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": ids})}
+        ot, ap = org_trials(conn, ids), org_apps(conn, ids)
+    rows = []
+    for (_key, rel), (a, b, v) in pairs:
+        ncts = sorted(set(ot.get(a, [])) | set(ot.get(b, [])))
+        rows.append({"kind": "same_company", "relation": rel, "object": {"id": a, "name": names.get(a, a)},
+                     "other": {"id": b, "name": names.get(b, b)}, "source": v.get("source") or "unknown", "score": v.get("score"),
+                     "reason": v.get("reason") or ("可能是同一家" if rel == "same" else "可能是子公司"), "evidence": v.get("evidence") or "",
+                     "trials": len(ncts), "ncts": ncts[:200], "applications": ap.get(a, 0) + ap.get(b, 0)})
+    return rows
 
 
 # ── 留痕 ──────────────────────────────────────────────────────────────

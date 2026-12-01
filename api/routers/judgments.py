@@ -31,6 +31,17 @@ class SameDrugIn(BaseModel):
     expect_claim_id: int | None = None
 
 
+class SameCompanyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    org_a: str = Field(min_length=5, max_length=300)
+    org_b: str = Field(min_length=5, max_length=300)
+    verdict: str = Field(pattern="^(same|different|subsidiary)$")
+    keep: str | None = Field(None, max_length=300)
+    parent: str | None = Field(None, max_length=300)
+    note: str = Field(min_length=1, max_length=500)
+    expect_claim_id: int | None = None
+
+
 class RevokeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     judgment_id: int = Field(ge=1)
@@ -46,7 +57,7 @@ def _run(fn, **kw):
     try:
         return fn(**kw)
     except judgments.JudgmentError as exc:
-        raise HTTPException(409 if exc.code in ("changed", "not_latest", "already", "already_revoked", "cycle") else 400,
+        raise HTTPException(409 if exc.code in ("changed", "not_latest", "already", "already_revoked", "cycle", "parent_child", "already_same") else 400,
                             {"error": exc.code, "message": exc.message}) from None
     except Exception:  # noqa: BLE001 -- 不把连接串或异常文字回给调用者
         raise HTTPException(503, "暂时写不了，没有改动") from None
@@ -62,18 +73,23 @@ def same_drug(body: SameDrugIn, by: str = Depends(reviewer)):
     return _run(judgments.apply, kind="same_drug", by=by, **body.model_dump())
 
 
+@router.post("/same-company")
+def same_company(body: SameCompanyIn, by: str = Depends(reviewer)):
+    return _run(judgments.apply, kind="same_company", by=by, **body.model_dump())
+
+
 @router.post("/revoke")
 def revoke(body: RevokeIn, by: str = Depends(reviewer)):
     return _run(judgments.do_revoke, by=by, **body.model_dump())
 
 
 @router.get("/pending")
-def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug_name)$"), limit: int = Query(2000, ge=1, le=5000)):
+def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug_name|same_company)$"), limit: int = Query(2000, ge=1, le=5000)):
     return _run(judgments.pending, kind=kind, limit=limit)
 
 
 @router.get("/trail")
-def trail(kind: str | None = Query(None, pattern="^(country|same_drug)$"), by: str | None = Query(None, max_length=100),
+def trail(kind: str | None = Query(None, pattern="^(country|same_drug|same_company)$"), by: str | None = Query(None, max_length=100),
           since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), cursor: int | None = Query(None, ge=1),
           limit: int = Query(50, ge=1, le=100)):
     return _run(judgments.trail, kind=kind, by=by, since=since, cursor=cursor, limit=limit)
