@@ -31,8 +31,9 @@ def counts(engine=None) -> dict:
             "SELECT predicate, count(DISTINCT subject_id) FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY predicate"),
             {"p": list(PREDICATES)}).all())
         china = conn.execute(text(
-            "SELECT count(*) FROM (SELECT DISTINCT ON (subject_id) value->>'country' AS c FROM atlas_claims "
-            "WHERE predicate = 'org.country' ORDER BY subject_id, claim_id DESC) t WHERE upper(c) = ANY(:cn)"),
+            "SELECT count(*) FROM (SELECT DISTINCT ON (subject_id) value->>'country' AS c, value->>'needs_review' AS r "
+            "FROM atlas_claims WHERE predicate = 'org.country' ORDER BY subject_id, claim_id DESC) t "
+            "WHERE upper(c) = ANY(:cn) AND COALESCE(r, 'false') <> 'true'"),  # 标了要复核的不算中国（12-01 产品，和复核前不算中国同一口径）
             {"cn": list(CN_CODES)}).scalar_one()
         linked = conn.execute(text(
             "SELECT count(*) FROM (SELECT subject_id FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY subject_id "

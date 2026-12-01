@@ -64,7 +64,7 @@ def test_empty_database_counts_zero_and_unbuilt_numbers_are_none(engine):  # noq
 
 def test_counts_per_kind_and_latest_country(engine):  # noqa: F811
     with engine.begin() as conn:
-        for key in ("a", "b", "c"):
+        for key in ("a", "b", "c", "d"):
             obj(conn, "org", key)
         obj(conn, "condition", "mesh1")
         obj(conn, "trial", "NCT1")
@@ -72,14 +72,15 @@ def test_counts_per_kind_and_latest_country(engine):  # noqa: F811
         claim(conn, "org:a", "org.country", {"country": "CN"})  # 最新一条算
         claim(conn, "org:b", "org.country", {"country": "HK"})
         claim(conn, "org:c", "org.country", {"country": "us"})
+        claim(conn, "org:d", "org.country", {"country": "CN", "country_method": "model", "needs_review": True})  # 要复核的不算中国
         claim(conn, "trial:NCT1", "trial.phase", ["PHASE3"])
         claim(conn, "trial:NCT1", "trial.phase", ["PHASE2"])
         claim(conn, "trial:NCT1", "trial.sponsor", {"object_id": "org:a"})
         claim(conn, "trial:NCT1", "trial.test_drugs", ["drug:x"])
     got = inventory.counts(engine)
-    assert got["kinds"]["org"] == 3 and got["kinds"]["condition"] == 1 and got["kinds"]["trial"] == 1
+    assert got["kinds"]["org"] == 4 and got["kinds"]["condition"] == 1 and got["kinds"]["trial"] == 1
     assert got["china_orgs"] == 2 and got["trials_linked"] == 1
-    assert got["predicates"]["trial.phase"] == 1 and got["predicates"]["org.country"] == 3 and got["predicates"]["trial.status"] == 0
+    assert got["predicates"]["trial.phase"] == 1 and got["predicates"]["org.country"] == 4 and got["predicates"]["trial.status"] == 0
 
 
 def test_rows_page_by_object_id_with_latest_claims_and_no_offset(engine):  # noqa: F811
