@@ -21,6 +21,7 @@ REQUIRED = ("name_cn", "name_en", "aliases", "exchange", "code", "source", "cate
             "cik", "hkex_stock_id", "cninfo_org_id", "subsidiaries")
 CODE_PATTERN = {"HKEX": r"\d{5}", "SSE": r"\d{6}", "SZSE": r"\d{6}", "BSE": r"\d{6}",
                 "NASDAQ": r"[A-Z][A-Z.\-]{0,5}", "NYSE": r"[A-Z][A-Z.\-]{0,5}"}
+CATEGORY_NOTE = "按名称初分，未核"  # 类别还没人核过的条目带这句；核过的去掉
 BUILTIN_KEYS = {"HKEX": r"\d{5}", "US": r"[A-Z][A-Z.\-]{0,5}"}
 
 
@@ -75,6 +76,10 @@ def validate(data: dict) -> None:
         for code, category in codes.items():
             if not re.fullmatch(BUILTIN_KEYS[market], code) or category not in CATEGORIES:
                 raise ListedInvalid(f"builtin_categories {market} {code} {category}：写法不对")
+    for market, codes in (data.get("builtin_category_unreviewed") or {}).items():
+        known = (data.get("builtin_categories") or {}).get(market, {})
+        if market not in BUILTIN_KEYS or any(c not in known for c in codes):
+            raise ListedInvalid(f"builtin_category_unreviewed {market}：有不在 builtin_categories 里的代码")
 
 
 def norms_of(row: dict) -> set[str]:
@@ -121,7 +126,9 @@ def listed_pharma(engine=None, path: Path | None = None) -> dict:
     orgs = [{**row, "group": row["name_cn"], **m} for row, m in zip(data["orgs"], found)]
     hit = sum(bool(o["org_object_ids"] or o["matched_names"]) for o in orgs)
     return {"version": data["version"], "categories": list(CATEGORIES), "orgs": orgs,
-            "builtin_categories": data.get("builtin_categories") or {}, "conflicts": conflicts,
+            "builtin_categories": data.get("builtin_categories") or {},
+            "builtin_category_unreviewed": data.get("builtin_category_unreviewed") or {},
+            "category_note": CATEGORY_NOTE, "conflicts": conflicts,
             "summary": {"rows": len(orgs), "matched_rows": hit, "unmatched_rows": len(orgs) - hit}}
 
 

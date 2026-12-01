@@ -142,3 +142,44 @@ def test_the_checked_in_file_is_valid_and_covers_the_required_codes():
     assert len(hk) == 183 and hk["86618"] == "重复柜台" and hk["06618"] == "健康服务"
     assert len(data["builtin_categories"]["US"]) == 35 and set(hk.values()) <= set(listed.CATEGORIES)
     assert copy.deepcopy(data) == data
+
+
+def test_categories_nobody_has_checked_carry_the_note_and_checked_ones_do_not():
+    rows = [table_row(row="1", exchange="SSE", code="600276", name_cn="恒瑞"),
+            table_row(row="2", exchange="HKEX", code="02228", name_cn="晶泰", category="器械")]
+    first, second = listed_table.convert(rows)[0]
+    assert first["category_note"] == listed.CATEGORY_NOTE == "按名称初分，未核" and "category_note" not in second
+
+
+def test_two_rows_with_the_same_code_are_reported_as_a_conflict_and_nothing_is_written_unless_asked(tmp_path, capsys):
+    head = "\t".join(TABLE) + "\n"
+    one = lambda **g: "\t".join(table_row(**g)[k] for k in TABLE) + "\n"  # noqa: E731
+    table = tmp_path / "t.tsv"
+    table.write_text(head + one(row="1", batch="H1", exchange="HKEX", code="06160", name_cn="百济神州", 识别名="百济")
+                     + one(row="2", batch="V2", exchange="HKEX", code="6160", name_cn="BEONE", 识别名="BEONE"), encoding="utf-8")
+    out = tmp_path / "listed.json"
+    assert listed_table.main([str(table), "--out", str(out)]) == 3 and not out.exists()
+    assert "冲突：HKEX 06160 有 2 行" in capsys.readouterr().err
+    assert listed_table.main([str(table), "--out", str(out), "--keep-first"]) == 0
+    assert [o["name_cn"] for o in json.loads(out.read_text(encoding="utf-8"))["orgs"]] == ["百济神州"]
+
+
+def test_the_review_table_sets_the_checked_category_and_drops_the_note(tmp_path):
+    head = "\t".join(TABLE) + "\n"
+    table = tmp_path / "t.tsv"
+    table.write_text(head + "\t".join(table_row(row="1", exchange="HKEX", code="08143", name_cn="金威")[k] for k in TABLE) + "\n",
+                     encoding="utf-8")
+    review = tmp_path / "review.tsv"
+    review.write_text("代码\t类别\t备注\n8143\t医疗服务\t披露易主营\n02367\t其他\t\n", encoding="utf-8")
+    out = tmp_path / "listed.json"
+    out.write_text(json.dumps({"builtin_categories": {"HKEX": {"08143": "其他", "02367": "其他", "00013": "药企"}, "US": {}}}),
+                   encoding="utf-8")
+    assert listed_table.main([str(table), "--out", str(out), "--review", str(review)]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["builtin_categories"]["HKEX"]["08143"] == "医疗服务"
+    assert data["builtin_category_unreviewed"]["HKEX"] == ["00013"]          # 复核过的两家去掉了，没复核的还在
+    assert data["orgs"][0]["category"] == "医疗服务" and "category_note" not in data["orgs"][0]
+    bad = tmp_path / "bad.tsv"
+    bad.write_text("code\tcategory\n08143\t糖果\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        listed_table.read_review(str(bad))
