@@ -67,7 +67,7 @@ def test_known_trials_are_snapshot_plus_atlas_deduped_by_nct_atlas_site_claim_wi
 @pytest.fixture
 def sengine(engine):  # noqa: F811
     with engine.begin() as conn:
-        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql"):
+        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V065__sponsor_review_kind.sql"):
             conn.exec_driver_sql((VERSIONS / v).read_text(encoding="utf-8"))
     return engine
 
@@ -154,7 +154,7 @@ def test_recompute_flags_only_what_the_four_rules_say_asks_the_model_once_and_is
 def test_review_sets_the_three_columns_clears_needs_review_adds_org_claim_and_survives_recompute(sengine, tmp_path):
     seed(sengine)
     census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)
-    got = census.review("beta bio", "us", "公司官网 about 页", engine=sengine)  # 有 org 对象
+    got = census.review("beta bio", "us", "公司官网 about 页", by="张三", engine=sengine)  # 有 org 对象
     assert got["reviewed_country"] == "US" and got["org_claim"] is True
     r = rows_of(sengine)["Beta Bio"]
     assert (r.reviewed_country, r.reviewed_evidence, r.needs_review) == ("US", "公司官网 about 页", False) and r.reviewed_at
@@ -162,14 +162,14 @@ def test_review_sets_the_three_columns_clears_needs_review_adds_org_claim_and_su
         c = conn.execute(text("SELECT method, value->>'country', quote FROM atlas_claims WHERE subject_id='org:registry_name:beta bio' "
                               "AND predicate='org.country'")).all()
     assert c == [("reviewed", "US", "公司官网 about 页")]
-    assert census.review("Alpha Pharma Co., Ltd.", "CN", "年报", engine=sengine)["org_claim"] is False  # 没有 org 对象
+    assert census.review("Alpha Pharma Co., Ltd.", "CN", "年报", by="张三", engine=sengine)["org_claim"] is False  # 没有 org 对象
     assert not rows_of(sengine)["Alpha Pharma Co., Ltd."].needs_review
     out = census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)  # 重算后复核结论还在
     assert out["needs_review"] == 1 and out["reviewed_not_flagged"] == 1  # 表里实际 1 个（Gamma）；Alpha 按规则该标但有复核结论
     r = rows_of(sengine)
     assert r["Beta Bio"].reviewed_country == "US" and not r["Alpha Pharma Co., Ltd."].needs_review
     with pytest.raises(LookupError):
-        census.review("No Such Sponsor", "CN", "x", engine=sengine)
+        census.review("No Such Sponsor", "CN", "x", by="张三", engine=sengine)
 
 
 def test_list_sponsors_filters_by_effective_country_and_needs_review(sengine, tmp_path):
@@ -179,7 +179,7 @@ def test_list_sponsors_filters_by_effective_country_and_needs_review(sengine, tm
     assert names(country="cn") == ["Alpha Pharma Co., Ltd.", "Beta Bio", "Suzhou Raymon Pharmaceuticals"]
     assert names(needs_review=True) == ["Alpha Pharma Co., Ltd.", "Gamma Co"]
     assert len(names()) == 5
-    census.review("Beta Bio", "US", "官网", engine=sengine)
+    census.review("Beta Bio", "US", "官网", by="张三", engine=sengine)
     assert "Beta Bio" not in names(country="CN") and "Beta Bio" in names(country="US")
 
 
@@ -192,8 +192,12 @@ def test_trial_api_shows_the_sponsor_needs_review_and_site_countries_claim(sengi
 
 
 def test_review_command_rejects_bad_arguments(capsys):
-    assert census.main(["review", "--name", "x", "--country", "CHN", "--evidence", "e"]) == 2
-    assert census.main(["review", "--name", "x", "--country", "CN", "--evidence", "  "]) == 2
+    assert census.main(["review", "--name", "x", "--country", "CHN", "--evidence", "e", "--by", "张三"]) == 2
+    assert census.main(["review", "--name", "x", "--country", "CN", "--evidence", "  ", "--by", "张三"]) == 2
+    assert census.main(["review", "--name", "x", "--country", "CN", "--evidence", "e", "--by", " "]) == 2
+    with pytest.raises(SystemExit) as e:  # M68：不写 --by 不让写
+        census.main(["review", "--name", "x", "--country", "CN", "--evidence", "e"])
+    assert e.value.code == 2
     assert '"error": "invalid_args"' in capsys.readouterr().out
 
 
@@ -236,7 +240,7 @@ def test_people_names_with_china_sites_are_asked_again_with_site_countries_and_n
     sample = list(csv.DictReader((tmp_path / "sponsor-sample-2.csv").open(encoding="utf-8-sig")))
     assert [x["name"] for x in sample if x["group"] == "new_foreign"] == ["Delta Bio"]
     assert [x["is_new"] for x in sample if x["name"] == "Delta Bio"] == ["True"]
-    census.review("Delta Bio", "US", "官网", engine=sengine)  # 有复核结论的名不再进抽样表
+    census.review("Delta Bio", "US", "官网", by="张三", engine=sengine)  # 有复核结论的名不再进抽样表
     census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)
     sample = list(csv.DictReader((tmp_path / "sponsor-sample-2.csv").open(encoding="utf-8-sig")))
     assert "Delta Bio" not in [x["name"] for x in sample] and rows_of(sengine)["Delta Bio"].first_pull_id == 2
@@ -270,10 +274,10 @@ def test_trial_api_gives_the_effective_country_china_and_dual_hq_from_the_sponso
     sponsor = lambda: objects.get_trial("NCT10000009", engine=sengine)["sponsor"]  # noqa: E731
     s = sponsor()
     assert (s["country"], s["china"], s["dual_hq"], s["needs_review"]) == ("CN", True, False, False)
-    census.review("beta bio", "us", "公司官网 about 页", engine=sengine)  # 模型判 CN，复核成 US
+    census.review("beta bio", "us", "公司官网 about 页", by="张三", engine=sengine)  # 模型判 CN，复核成 US
     s = sponsor()
     assert (s["country"], s["country_method"], s["china"], s["country_claim"]) == ("US", "reviewed", False, "US")  # 复核也追加了 org.country 说法
-    census.review("beta bio", "cn", "中美双总部；官网", engine=sengine)
+    census.review("beta bio", "cn", "中美双总部；官网", by="张三", engine=sengine)
     s = sponsor()
     assert (s["country"], s["china"], s["dual_hq"]) == ("CN", True, True)
 
@@ -291,3 +295,29 @@ def test_trial_api_sponsor_not_in_the_table_has_no_country_and_is_not_china(seng
                                     "version_id": "v", "value": {"country": "CN", "reason": "x", "model": "m"}, "quote": ""})
     s = objects.get_trial("NCT10000010", engine=sengine)["sponsor"]
     assert (s["country"], s["china"], s["dual_hq"], s["needs_review"], s["country_claim"]) == (None, False, False, None, "CN")
+
+
+def test_web_search_and_model_rows_keep_the_country_rule_and_a_person_makes_them_human(sengine, tmp_path):
+    seed(sengine)
+    census.sponsors("cn_drug_trials", engine=sengine, ask=Model(), out_dir=tmp_path)
+    with sengine.begin() as conn:  # 11-30 那批：复核三栏有值但不是人核的
+        conn.execute(text("UPDATE atlas_sponsors SET reviewed_country='US', reviewed_evidence='https://x.example/a', reviewed_at=NOW(), "
+                          "review_kind='web_search', needs_review=FALSE WHERE name='Beta Bio'"))
+    names = lambda **kw: [r["name"] for r in census.list_sponsors(engine=sengine, **kw)]  # noqa: E731
+    assert "Beta Bio" in names(country="US") and "Beta Bio" not in names(country="CN")  # 口径不变：有 reviewed_country 就取它
+    assert {r["name"]: r for r in census.list_sponsors(engine=sengine)}["Beta Bio"]["review_kind"] == "web_search"
+    assert census.review("Beta Bio", "CN", "官网", by="张三", engine=sengine)["reviewed_country"] == "CN"
+    assert {r["name"]: r for r in census.list_sponsors(engine=sengine)}["Beta Bio"]["review_kind"] == "human"
+
+
+def test_migration_v065_marks_url_evidence_web_search_and_the_rest_model(sengine):
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[1] / "migration" / "versions" / "V065__sponsor_review_kind.sql").read_text(encoding="utf-8")
+    with sengine.begin() as conn:
+        conn.execute(text("ALTER TABLE atlas_sponsors DROP CONSTRAINT atlas_sponsors_review_kind_chk"))
+        conn.execute(text("ALTER TABLE atlas_sponsors DROP COLUMN review_kind"))
+        conn.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, reviewed_country, reviewed_evidence, reviewed_at) VALUES "
+                          "('a', 'A', 'US', 'model', 'CN', 'https://a.example/x', NOW()), ('b', 'B', 'US', 'model', 'CN', '中美双总部；http://b.example', NOW()), "
+                          "('c', 'C', 'US', 'model', 'CN', '凭已知', NOW()), ('d', 'D', 'US', 'model', NULL, NULL, NULL)"))
+        conn.exec_driver_sql(sql)
+        got = dict(conn.execute(text("SELECT name_norm, review_kind FROM atlas_sponsors")).all())
+    assert got == {"a": "web_search", "b": "web_search", "c": "model", "d": None}

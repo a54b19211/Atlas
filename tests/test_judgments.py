@@ -281,3 +281,22 @@ def test_drugs_the_flow_sent_to_a_person_are_in_the_pending_list_and_a_person_ca
     with pytest.raises(J.JudgmentError) as e:
         J.apply("link_drug", engine=eng, drug="drug:dev_code:C", anchor="bogus", note="x", by="张三")
     assert e.value.code == "bad_anchor"
+
+
+def test_web_search_and_model_sponsors_are_pending_with_reason_and_a_person_click_makes_them_human(world):
+    eng, org = world
+    with eng.begin() as c:  # 11-30 那批：国别口径照旧取 reviewed_country，但不是人核的
+        c.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, needs_review, reviewed_country, reviewed_evidence, reviewed_at, review_kind) VALUES "
+                       "('w', 'W', 'US', 'model', FALSE, 'CN', 'https://w.example/p', NOW(), 'web_search'), "
+                       "('m', 'M', 'US', 'model', FALSE, 'CN', '凭已知', NOW(), 'model')"))
+    rows = {r["object"]["id"]: r for r in J.pending(kind="country", engine=eng)["rows"]}
+    assert "网上查的、待人核" in rows["org:registry_name:w"]["reason"] and "https://w.example/p" in rows["org:registry_name:w"]["reason"]
+    assert "模型判定、待人核" in rows["org:registry_name:m"]["reason"]
+    assert J.pending(engine=eng)["counts"]["country"] == 3
+    with eng.begin() as c:
+        obj(c, "org:registry_name:w", "org", "W")
+    out = J.apply("country", engine=eng, org_id="org:registry_name:w", country="US", note="核过了", by="甲")
+    kind = lambda: eng.connect().execute(text("SELECT review_kind FROM atlas_sponsors WHERE name_norm='w'")).scalar_one()  # noqa: E731
+    assert kind() == "human" and J.pending(engine=eng)["counts"]["country"] == 2
+    J.do_revoke(engine=eng, judgment_id=out["judgment_id"], note="点错", by="乙")
+    assert kind() == "web_search" and J.pending(engine=eng)["counts"]["country"] == 3

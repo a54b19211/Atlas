@@ -24,7 +24,7 @@ def stub_model(monkeypatch):
 @pytest.fixture
 def gengine(engine):  # noqa: F811
     with engine.begin() as conn:
-        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V030__global_trials.sql"):
+        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V065__sponsor_review_kind.sql", "V030__global_trials.sql"):
             conn.exec_driver_sql((VERSIONS / v).read_text(encoding="utf-8"))
     return engine
 

@@ -50,6 +50,7 @@ def engine():
             conn.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
             conn.exec_driver_sql(MIGRATION_V022.read_text(encoding="utf-8"))  # M10：说法表加两栏、kind 加 condition
             conn.exec_driver_sql(MIGRATION_V021.read_text(encoding="utf-8"))  # M7：申办方表（sync_trials 判国家要读）
+            conn.exec_driver_sql(MIGRATION_V021.with_name("V065__sponsor_review_kind.sql").read_text(encoding="utf-8"))  # M68：复核来源
         yield eng
     finally:
         eng.dispose()

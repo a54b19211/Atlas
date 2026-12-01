@@ -695,7 +695,7 @@ def _apply_sponsor_table(conn, brief: dict) -> None:
     from core_engine import census
 
     row = conn.execute(text(
-        "SELECT s.country, s.country_method, s.needs_review, s.reviewed_country, s.reviewed_evidence "
+        "SELECT s.country, s.country_method, s.needs_review, s.reviewed_country, s.reviewed_evidence, s.review_kind "
         "FROM atlas_objects o JOIN atlas_sponsors s ON s.name_norm = o.id_value WHERE o.object_id = :o"),
         {"o": brief["object_id"]}).first()
     brief["country_claim"] = brief["country"]
@@ -703,7 +703,7 @@ def _apply_sponsor_table(conn, brief: dict) -> None:
         brief.update(country=None, country_method=None, needs_review=None, china=False, dual_hq=False)
         return
     brief.update(country=row.reviewed_country or row.country,
-                 country_method="reviewed" if row.reviewed_country else row.country_method,
+                 country_method=((row.review_kind if row.review_kind in ("web_search", "model") else "reviewed") if row.reviewed_country else row.country_method),
                  needs_review=row.needs_review,
                  china=census.is_china_sponsor(row.country, row.needs_review, row.reviewed_country),
                  dual_hq=str(row.reviewed_evidence or "").startswith(DUAL_HQ_PREFIX))

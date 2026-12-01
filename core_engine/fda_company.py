@@ -12,7 +12,7 @@
    对象号 regulatory:fda_list:crl:<fabric 记录号>；说法 reg.list（fda_crl）、reg.stage（信件类型原文）、reg.applicant（公司）、
    reg.accept_no（申请号原文）、reg.dates（信函日期），method=registry，version_id 是 fabric 版本号，source_date 是信函日期。
 三、读：lookup_countries(names)：每个名返回 country、method、review_state。
-   review_state：confirmed＝人复核成中国（或申办方表按 M7 口径本来就不要复核的中国）；pending＝模型判为中国、待人核；
+   review_state（M68：review_kind 是 web_search/model 的申办方表复核行不算人复核，method 记 web_search/model，中国的算 pending）：confirmed＝人复核成中国（或申办方表按 M7 口径本来就不要复核的中国）；pending＝模型判为中国、待人核；
    rejected＝模型判为中国、人复核成了别国；null＝不是中国（模型判定、未复核，或人复核成别国而模型也没判中国）。
 
   python -m core_engine.fda_company sync --dry-run | --run     （经 scripts/atlas.sh run）
@@ -178,7 +178,7 @@ def lookup_countries(names: list[str], engine=None) -> list[dict]:
         answers = {r.name_norm: r for r in conn.execute(
             text(f"SELECT name_norm, country, reason FROM {CACHE} WHERE name_norm = ANY(:n)"), {"n": norms})}
         table = {r.name_norm: r for r in conn.execute(
-            text("SELECT name_norm, country, needs_review, reviewed_country, reviewed_at FROM atlas_sponsors "
+            text("SELECT name_norm, country, needs_review, reviewed_country, reviewed_at, review_kind FROM atlas_sponsors "
                  "WHERE name_norm = ANY(:n)"), {"n": norms})}
         claims = {r.subject_id: r for r in conn.execute(
             text("SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims "
@@ -194,8 +194,13 @@ def lookup_countries(names: list[str], engine=None) -> list[dict]:
         elif c is not None and c.method == "reviewed" and (c.value or {}).get("country"):
             reviewed = c.value["country"]
         if reviewed:
-            state = "confirmed" if reviewed in CN_CODES else ("rejected" if model_cn else None)
-            country, method, reason = reviewed, "reviewed", ""
+            kind = t.review_kind if t is not None and t.reviewed_at is not None else "human"  # 说法里的复核是人写的
+            if kind in ("web_search", "model"):  # M68：国别口径不变，但不是人核的：中国的待人核，不算 confirmed
+                state = "pending" if reviewed in CN_CODES else None
+                country, method, reason = reviewed, kind, ""
+            else:
+                state = "confirmed" if reviewed in CN_CODES else ("rejected" if model_cn else None)
+                country, method, reason = reviewed, "reviewed", ""
         elif t is not None and t.country and t.country != "unknown":
             country, method, reason = t.country, "sponsor_table", ""
             state = ("pending" if t.needs_review else "confirmed") if country in CN_CODES else None

@@ -94,7 +94,7 @@ def test_company_countries_route_takes_at_most_100_names(monkeypatch):
 @pytest.fixture
 def sengine(engine):  # noqa: F811
     with engine.begin() as conn:
-        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V024__regulatory.sql", "V064__fda_company.sql"):
+        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V065__sponsor_review_kind.sql", "V024__regulatory.sql", "V064__fda_company.sql"):
             conn.exec_driver_sql((VERSIONS / v).read_text(encoding="utf-8"))
     return engine
 
@@ -140,13 +140,19 @@ def test_lookup_prefers_review_then_model_then_sponsor_table(sengine):
     with sengine.begin() as conn:
         conn.execute(text("INSERT INTO atlas_org_country_cache (name_norm, country, reason, model) VALUES "
                           "('acme', 'US', 'r', 'm'), ('beta', 'unknown', 'r', 'm'), ('gamma', 'CN', 'r', 'm')"))
-        for norm, country, reviewed in (("acme", "US", "CN"), ("beta", "JP", None)):
+        for norm, country, reviewed, kind in (("acme", "US", "CN", "human"), ("beta", "JP", None, None),
+                                          ("delta", "CN", "CN", "web_search"), ("eps", "US", "CN", "model"), ("zeta", "CN", "US", "web_search")):
             conn.execute(text(
                 "INSERT INTO atlas_sponsors (name_norm, name, lead_class, country, country_method, needs_review, known_trials, "
-                "site_trials, cn_site_trials, reviewed_country, reviewed_at) VALUES (:n, :n, 'INDUSTRY', :c, 'model', FALSE, "
-                "1, 1, 0, :r, CASE WHEN CAST(:r AS text) IS NULL THEN NULL ELSE NOW() END)"),
-                {"n": norm, "c": country, "r": reviewed})
-    got = {r["name_norm"]: r for r in fda_company.lookup_countries(["Acme Inc", "Beta", "Gamma Ltd", "Nobody"], sengine)}
+                "site_trials, cn_site_trials, reviewed_country, reviewed_at, review_kind) VALUES (:n, :n, 'INDUSTRY', :c, 'model', FALSE, "
+                "1, 1, 0, :r, CASE WHEN CAST(:r AS text) IS NULL THEN NULL ELSE NOW() END, :k)"),
+                {"n": norm, "c": country, "r": reviewed, "k": kind})
+    got = {r["name_norm"]: r for r in fda_company.lookup_countries(["Acme Inc", "Beta", "Gamma Ltd", "Nobody", "Delta", "Eps", "Zeta"], sengine)}
+    # M68：web_search/model 的复核行，国别照 reviewed_country（口径不变），但不是人核的：中国的待人核
+    assert (got["delta"]["country"], got["delta"]["method"], got["delta"]["review_state"]) == ("CN", "web_search", "pending")
+    assert (got["eps"]["country"], got["eps"]["method"], got["eps"]["review_state"]) == ("CN", "model", "pending")
+    assert (got["zeta"]["country"], got["zeta"]["method"], got["zeta"]["review_state"]) == ("US", "web_search", None)
+    assert got["acme"]["review_state"] == "confirmed"
     assert (got["acme"]["country"], got["acme"]["method"]) == ("CN", "reviewed")
     assert (got["beta"]["country"], got["beta"]["method"]) == ("JP", "sponsor_table")  # 模型答 unknown，表里有国家
     assert (got["gamma"]["country"], got["gamma"]["method"]) == ("CN", "model")

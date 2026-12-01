@@ -19,7 +19,7 @@ CFG = di.load_config()
 @pytest.fixture
 def ieng(engine):  # noqa: F811
     with engine.begin() as conn:
-        for f in ("V020", "V021", "V027", "V028", "V029", "V031"):
+        for f in ("V020", "V021", "V027", "V028", "V029", "V031", "V065"):
             conn.exec_driver_sql(next(VERSIONS.glob(f"{f}__*.sql")).read_text(encoding="utf-8"))
         conn.execute(text("INSERT INTO atlas_skeleton_versions (version_id, name, version, dataset_doi, license, status) VALUES (1, 'OptimusKG', '3.2', 'd', 'l', 'active')"))
         conn.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name) VALUES "

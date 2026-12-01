@@ -532,12 +532,13 @@ def get_global_trial(nct: str, engine=None) -> dict | None:
         sponsor = cur("trial.sponsor")
         country = {"country": None, "status": "未判"}
         if sponsor:
-            row = conn.execute(text("SELECT s.country, s.needs_review, s.reviewed_country FROM atlas_objects o "
+            row = conn.execute(text("SELECT s.country, s.needs_review, s.reviewed_country, s.review_kind FROM atlas_objects o "
                                     "JOIN atlas_sponsors s ON s.name_norm = o.id_value WHERE o.object_id = :o"),
                                {"o": sponsor["object_id"]}).first()
             if row:
                 country = {"country": row.reviewed_country or row.country,
-                           "status": "已复核" if row.reviewed_country else "模型判定",
+                           "status": (("网上查的、待人核" if row.review_kind == "web_search" else "模型判定、待人核") if row.reviewed_country and row.review_kind in ("web_search", "model")
+                              else "已复核" if row.reviewed_country else "模型判定"),
                            "is_china": census.is_china_sponsor(row.country, row.needs_review, row.reviewed_country)}
             else:  # 申办方表外：读 apply 写的 org.country 说法；需复核的不算中国
                 oc = (objects._current(objects._claims(conn, [sponsor["object_id"]]), "org.country") or {}).get("value")

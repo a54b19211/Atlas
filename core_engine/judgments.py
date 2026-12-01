@@ -119,7 +119,7 @@ def drug_count(conn) -> int:
 # ── 国别 ──────────────────────────────────────────────────────────────
 def _sponsor_row(conn, org: dict):
     return conn.execute(text(
-        "SELECT name_norm, country, country_method, needs_review, reviewed_country, reviewed_evidence, reviewed_at "
+        "SELECT name_norm, country, country_method, needs_review, reviewed_country, reviewed_evidence, reviewed_at, review_kind "
         "FROM atlas_sponsors WHERE name_norm = :n"), {"n": org["id_value"]}).mappings().first()
 
 
@@ -161,7 +161,7 @@ def judge_country(conn, *, org_id: str, country: str, province: str = "", city: 
     ncts = org_trials(conn, [org_id]).get(org_id, [])
     restore = {"claim": {"predicate": "org.country", "value": pv, "method": (prev or {}).get("method") or "model"} if prev else None,
                "sponsor": ({k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in sp.items()
-                            if k in ("needs_review", "reviewed_country", "reviewed_evidence", "reviewed_at")} if sp else None)}
+                            if k in ("needs_review", "reviewed_country", "reviewed_evidence", "reviewed_at", "review_kind")} if sp else None)}
     jv = {"kind": KIND_COUNTRY, "action": "confirm", "by": by, "at": _now(), "note": note, "object": org_id, "other": None,
           "target": {"country": country, "province": province.strip(), "city": city.strip()},
           "prev_claim_id": prev["claim_id"] if prev else None, "restore": restore,
@@ -176,7 +176,7 @@ def judge_country(conn, *, org_id: str, country: str, province: str = "", city: 
         value["city"] = city.strip()
     _insert(conn, org_id, "org.country", value, note)
     if sp:  # 和 census.review 同一写法，省市放在说法里，不进 reviewed_evidence（那一栏有"中美双总部"前缀的含义）
-        conn.execute(text("UPDATE atlas_sponsors SET reviewed_country=:c, reviewed_evidence=:e, reviewed_at=NOW(), needs_review=FALSE "
+        conn.execute(text("UPDATE atlas_sponsors SET reviewed_country=:c, reviewed_evidence=:e, reviewed_at=NOW(), review_kind='human', needs_review=FALSE "
                           "WHERE name_norm=:n"), {"c": country, "e": note, "n": org["id_value"]})
     return {"judgment_id": jid, "before": jv["before"], "after": jv["after"],
             "affected": {"trials": ncts[:500], "trials_n": len(ncts), "china_orgs_delta": int(after_china) - int(before_china),
@@ -341,9 +341,9 @@ def revoke(conn, *, judgment_id: int, note: str, by: str, **_) -> dict:
                     note, method="model")
         sp = r["sponsor"]
         if sp:
-            conn.execute(text("UPDATE atlas_sponsors SET reviewed_country=:c, reviewed_evidence=:e, reviewed_at=CAST(:t AS timestamptz), needs_review=:n "
+            conn.execute(text("UPDATE atlas_sponsors SET reviewed_country=:c, reviewed_evidence=:e, reviewed_at=CAST(:t AS timestamptz), needs_review=:n, review_kind=:rk "
                               "WHERE name_norm=:k"),
-                         {"c": sp["reviewed_country"], "e": sp["reviewed_evidence"], "t": sp["reviewed_at"], "n": sp["needs_review"],
+                         {"c": sp["reviewed_country"], "e": sp["reviewed_evidence"], "t": sp["reviewed_at"], "n": sp["needs_review"], "rk": sp.get("review_kind"),
                           "k": j["object"].split(":", 2)[2]})
         restored.append({"predicate": "org.country"})
     else:
@@ -419,8 +419,8 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
         orgs = [dict(r) for r in conn.execute(text(
-            "SELECT s.name_norm, s.name, s.country, s.country_method, s.known_trials FROM atlas_sponsors s "
-            "WHERE s.needs_review AND s.reviewed_at IS NULL ORDER BY s.name_norm")).mappings()]
+            "SELECT s.name_norm, s.name, s.country, s.country_method, s.known_trials, s.review_kind, s.reviewed_country, s.reviewed_evidence "
+            "FROM atlas_sponsors s WHERE (s.needs_review AND s.reviewed_at IS NULL) OR s.review_kind IN ('web_search', 'model') ORDER BY s.name_norm")).mappings()]
         fda = fda_company.pending_rows(conn)  # 美国药监局信函和召回里、模型判为中国的公司（申办方表外）：排最前
         pairs = {}
         for r in conn.execute(text(
@@ -460,7 +460,13 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "country"):
         for o in orgs:
             oid = f"org:registry_name:{o['name_norm']}"
-            r = row("country", oid, o["name"], None, None, ("模型判不出国别，标了要复核" if o["country"] == "unknown" else f"模型判为{COUNTRY_ZH.get(o['country'], o['country'])}，标了要复核"), ot.get(oid, []))
+            if o["review_kind"] == "web_search":  # M68：网上查的只是候选，出处带上，等人核；生效国别仍取 reviewed_country
+                why = f"网上查的、待人核：{COUNTRY_ZH.get(o['reviewed_country'], o['reviewed_country'])}（出处：{o['reviewed_evidence'] or '无'}）"
+            elif o["review_kind"] == "model":  # 没有网址出处、凭已知灌进去的：按模型判定，也等人核
+                why = f"模型判定、待人核：{COUNTRY_ZH.get(o['reviewed_country'], o['reviewed_country'])}（无网址出处）"
+            else:
+                why = "模型判不出国别，标了要复核" if o["country"] == "unknown" else f"模型判为{COUNTRY_ZH.get(o['country'], o['country'])}，标了要复核"
+            r = row("country", oid, o["name"], None, None, why, ot.get(oid, []))
             r["trials"] = max(r["trials"], o["known_trials"] or 0)  # 普查盘里登记的试验数（试验对象还没入库的公司也有数）
             rows.append(r)
     if kind in (None, "country"):

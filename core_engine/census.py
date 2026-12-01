@@ -566,15 +566,19 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
             "seconds": round(time.time() - started, 1)}
 
 
-def review(name: str, country: str, evidence: str, engine=None) -> dict:
-    """M7-R6 人工复核：写 reviewed 三栏、needs_review 置假；对应的 org 对象存在就追加一条 org.country 说法（method=reviewed）。"""
+def review(name: str, country: str, evidence: str, by: str, engine=None) -> dict:
+    """M7-R6 人工复核：写 reviewed 三栏、review_kind 记 human（M68）、needs_review 置假；对应的 org 对象存在就追加一条 org.country 说法
+    （method=reviewed，带复核人 by）。by 必填：谁核的。"""
+    if not (by or "").strip():
+        raise ValueError("by_required")
+    by = by.strip()
     from core_engine.objects import append_claim
     from db.session import get_engine
 
     norm, country = normalize_name(name, org=True), country.upper()
     with (engine or get_engine()).begin() as conn:
         found = conn.execute(text("UPDATE atlas_sponsors SET reviewed_country = :c, reviewed_evidence = :e, "
-                                  "reviewed_at = NOW(), needs_review = FALSE WHERE name_norm = :n RETURNING name"),
+                                  "reviewed_at = NOW(), review_kind = 'human', needs_review = FALSE WHERE name_norm = :n RETURNING name"),
                              {"c": country, "e": evidence, "n": norm}).first()
         if not found:
             raise LookupError("no_such_sponsor")
@@ -583,7 +587,7 @@ def review(name: str, country: str, evidence: str, engine=None) -> dict:
                                     {"o": org_id}).first())
         if has_org:
             append_claim(conn, {"subject_id": org_id, "predicate": "org.country", "method": "reviewed",
-                                "value": {"country": country}, "version_id": None, "quote": evidence})
+                                "value": {"country": country, "by": by}, "version_id": None, "quote": evidence})
     return {"name_norm": norm, "name": found[0], "reviewed_country": country, "org_claim": has_org}
 
 
@@ -592,7 +596,7 @@ def list_sponsors(country: str | None = None, needs_review: bool | None = None, 
     from db.session import get_engine
 
     sql = ("SELECT name_norm, name, lead_class, country, country_method, needs_review, exempt_place, known_trials, "
-           "site_trials, cn_site_trials, reviewed_country, reviewed_evidence, reviewed_at FROM atlas_sponsors "
+           "site_trials, cn_site_trials, reviewed_country, reviewed_evidence, reviewed_at, review_kind FROM atlas_sponsors "
            "WHERE (CAST(:c AS text) IS NULL OR COALESCE(reviewed_country, country) = :c) "
            "AND (CAST(:r AS boolean) IS NULL OR needs_review = :r) ORDER BY name_norm LIMIT 50000")
     with (engine or get_engine()).connect() as conn:
@@ -602,7 +606,7 @@ def list_sponsors(country: str | None = None, needs_review: bool | None = None, 
 
 # ── 命令行 ────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
-    """python -m core_engine.census pull|status|sponsors <盘号>；review --name --country --evidence（经 scripts/atlas.sh run）。
+    """python -m core_engine.census pull|status|sponsors <盘号>；review --name --country --evidence --by（经 scripts/atlas.sh run）。
     最后一行是 JSON。"""
     import argparse
 
@@ -615,14 +619,15 @@ def main(argv=None) -> int:
     rv.add_argument("--name", required=True)
     rv.add_argument("--country", required=True, help="两位国家代码，如 CN、US")
     rv.add_argument("--evidence", required=True, help="出处")
+    rv.add_argument("--by", required=True, help="谁核的（人名）")
     args = parser.parse_args(argv)
     if args.command == "review":
         country, evidence = args.country.strip().upper(), args.evidence.strip()
-        if not re.fullmatch(r"[A-Z]{2}", country) or not evidence:
-            print(json.dumps({"error": "invalid_args", "detail": "country 要两位字母，evidence 不能空"}, ensure_ascii=False))
+        if not re.fullmatch(r"[A-Z]{2}", country) or not evidence or not args.by.strip():
+            print(json.dumps({"error": "invalid_args", "detail": "country 要两位字母，evidence、by 不能空"}, ensure_ascii=False))
             return 2
         try:
-            print(json.dumps(review(args.name, country, evidence), ensure_ascii=False))
+            print(json.dumps(review(args.name, country, evidence, args.by), ensure_ascii=False))
             return 0
         except LookupError:
             print(json.dumps({"error": "no_such_sponsor", "name": args.name}, ensure_ascii=False))

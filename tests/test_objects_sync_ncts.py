@@ -103,6 +103,7 @@ def test_old_claims_without_a_date_get_a_dated_copy_once_and_the_api_shows_the_n
 
     with engine.begin() as conn:  # get_trial 要读申办方表（M7-R7）
         conn.exec_driver_sql((Path(__file__).resolve().parents[1] / "migration" / "versions" / "V021__sponsors.sql").read_text(encoding="utf-8"))
+        conn.exec_driver_sql((Path(__file__).resolve().parents[1] / "migration" / "versions" / "V065__sponsor_review_kind.sql").read_text(encoding="utf-8"))
     item = {**VERSIONS["v1"], "source_published_at": {"value": "2024-04-26", "meaning": "registry_first_posted"},
             "source_updated_at": {"value": "2026-11-24", "meaning": "registry_update_posted"},
             "facts": {**VERSIONS["v1"]["facts"], "conditions": ["Foo"],
