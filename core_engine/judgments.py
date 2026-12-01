@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import text
 
+from core_engine import fda_company
 from core_engine import companies as co  # M66：公司对象、同一家/不是/子公司的判断、公司候选的读法
 
 SQL_TIMEOUT = "30s"
@@ -420,6 +421,7 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
         orgs = [dict(r) for r in conn.execute(text(
             "SELECT s.name_norm, s.name, s.country, s.country_method, s.known_trials FROM atlas_sponsors s "
             "WHERE s.needs_review AND s.reviewed_at IS NULL ORDER BY s.name_norm")).mappings()]
+        fda = fda_company.pending_rows(conn)  # 美国药监局信函和召回里、模型判为中国的公司（申办方表外）：排最前
         pairs = {}
         for r in conn.execute(text(
                 "SELECT subject_id, value FROM (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims "
@@ -447,7 +449,7 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
         companies = co.pending_rows(conn)  # 每一对最新一条、同药桥最前（M66）
-    counts = {"country": len(orgs), "same_drug": len(pairs), "not_drug_name": len(unsure), "same_company": companies["count"],
+    counts = {"country": len(orgs) + len(fda), "same_drug": len(pairs), "not_drug_name": len(unsure), "same_company": companies["count"],
               "drug_link": len(links)}
     counts["total"] = sum(counts.values())
 
@@ -461,6 +463,8 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             r = row("country", oid, o["name"], None, None, ("模型判不出国别，标了要复核" if o["country"] == "unknown" else f"模型判为{COUNTRY_ZH.get(o['country'], o['country'])}，标了要复核"), ot.get(oid, []))
             r["trials"] = max(r["trials"], o["known_trials"] or 0)  # 普查盘里登记的试验数（试验对象还没入库的公司也有数）
             rows.append(r)
+    if kind in (None, "country"):
+        rows += fda
     if kind in (None, "same_drug"):
         for (x, y), v in sorted(pairs.items()):
             rows.append(row("same_drug", x, names.get(x, x), y, names.get(y, y), (v.get("evidence") or "可能是同一个，待人核"),
@@ -476,7 +480,7 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             rows.append(row("drug_link", x["subject_id"], x["name"], None, None, why[:300], dt.get(x["subject_id"], [])))
     if kind in (None, "same_company"):
         rows += companies["rows"]
-    rows.sort(key=lambda r: (-r["trials"], r["object"]["name"] or "", r["object"]["id"]))
+    rows.sort(key=lambda r: (not r.get("first"), -r["trials"], r["object"]["name"] or "", r["object"]["id"]))
     return {"counts": counts, "rows": rows[:limit]}
 
 

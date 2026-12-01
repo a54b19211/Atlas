@@ -10,6 +10,7 @@ from sqlalchemy import text
 from test_objects_reset import engine, no_real_database  # noqa: F401  (fixtures)
 
 from core_engine import fda_company, objects
+from core_engine import judgments as J
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migration" / "versions"
 
@@ -93,7 +94,7 @@ def test_company_countries_route_takes_at_most_100_names(monkeypatch):
 @pytest.fixture
 def sengine(engine):  # noqa: F811
     with engine.begin() as conn:
-        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V024__regulatory.sql"):
+        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V024__regulatory.sql", "V064__fda_company.sql"):
             conn.exec_driver_sql((VERSIONS / v).read_text(encoding="utf-8"))
     return engine
 
@@ -150,3 +151,54 @@ def test_lookup_prefers_review_then_model_then_sponsor_table(sengine):
     assert (got["beta"]["country"], got["beta"]["method"]) == ("JP", "sponsor_table")  # 模型答 unknown，表里有国家
     assert (got["gamma"]["country"], got["gamma"]["method"]) == ("CN", "model")
     assert "nobody" not in got
+
+
+def test_model_china_is_pending_and_goes_first_in_the_review_list_others_do_not(sengine):
+    fda_company.sync(sengine, dry_run=False, records=feed(CRLS, RECALLS), ask=Model())
+    got = {r["name"]: r for r in fda_company.lookup_countries(
+        ["Hengrui Medicine Co., Ltd.", "Pfizer Inc.", "Jiangsu Foo Pharma Co., Ltd."], sengine)}
+    assert got["Hengrui Medicine Co., Ltd."]["review_state"] == "pending" and got["Jiangsu Foo Pharma Co., Ltd."]["review_state"] == "pending"
+    assert got["Pfizer Inc."]["review_state"] is None and got["Pfizer Inc."]["method"] == "model"  # 判成别国：模型判定、未复核
+    with sengine.connect() as conn:  # 申办方表外：org 对象 + 模型说法 + 标记；失败的名没有
+        assert conn.execute(text("SELECT count(*) FROM atlas_objects WHERE kind = 'org'")).scalar_one() == 3
+        v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id = 'org:registry_name:pfizer' "
+                              "AND predicate = 'org.country'")).scalar_one()
+        assert v["country"] == "US" and v["via"] == "fda" and v["review_status"] == "模型判定未复核"
+    out = J.pending(engine=sengine)
+    fda = [r for r in out["rows"] if r.get("source") == "fda_company"]
+    assert [r["object"]["name"] for r in fda] == ["Hengrui Medicine Co., Ltd.", "Jiangsu Foo Pharma Co., Ltd."]
+    assert out["rows"][:2] == fda and all(r["reason"] == "模型判为中国、待人核" for r in fda)  # 排最前
+    assert out["counts"]["country"] == 2  # 美国那家不进清单
+    assert J.pending("country", engine=sengine)["counts"]["country"] == 2
+
+
+def test_human_review_turns_pending_into_confirmed_or_rejected_and_revoke_goes_back(sengine):
+    fda_company.sync(sengine, dry_run=False, records=feed(CRLS, RECALLS), ask=Model())
+    yes = J.apply("country", engine=sengine, org_id="org:registry_name:hengrui medicine", country="CN", note="官网", by="甲")
+    J.apply("country", engine=sengine, org_id="org:registry_name:jiangsu foo pharma", country="US", note="总部在美国", by="甲")
+    got = {r["name_norm"]: r for r in fda_company.lookup_countries(["Hengrui Medicine", "Jiangsu Foo Pharma"], sengine)}
+    assert (got["hengrui medicine"]["review_state"], got["hengrui medicine"]["method"]) == ("confirmed", "reviewed")
+    assert (got["jiangsu foo pharma"]["review_state"], got["jiangsu foo pharma"]["country"]) == ("rejected", "US")
+    assert J.pending(engine=sengine)["counts"]["country"] == 0  # 判过的不再在清单里
+    J.do_revoke(engine=sengine, judgment_id=yes["judgment_id"], note="点错", by="乙")
+    back = {r["name_norm"]: r for r in fda_company.lookup_countries(["Hengrui Medicine"], sengine)}
+    assert back["hengrui medicine"]["review_state"] == "pending"
+    assert J.pending(engine=sengine)["counts"]["country"] == 1
+
+
+def test_rerun_does_not_override_a_human_review(sengine):
+    fda_company.sync(sengine, dry_run=False, records=feed(CRLS, RECALLS), ask=Model())
+    J.apply("country", engine=sengine, org_id="org:registry_name:hengrui medicine", country="CN", note="官网", by="甲")
+    fda_company.sync(sengine, dry_run=False, records=feed(CRLS, RECALLS), ask=Model())
+    with sengine.connect() as conn:
+        assert conn.execute(text("SELECT method FROM atlas_claims WHERE subject_id = 'org:registry_name:hengrui medicine' "
+                                 "AND predicate = 'org.country' ORDER BY claim_id DESC LIMIT 1")).scalar_one() == "reviewed"
+
+
+def test_sponsor_table_names_stay_in_the_old_list_and_get_no_fda_marker(sengine):
+    with sengine.begin() as conn:
+        conn.execute(text("INSERT INTO atlas_sponsors (name_norm, name, lead_class, country, country_method, needs_review, "
+                          "known_trials, site_trials, cn_site_trials) VALUES ('pfizer', 'Pfizer', 'INDUSTRY', 'US', 'model', FALSE, 1, 1, 0)"))
+    fda_company.sync(sengine, dry_run=False, records=feed(CRLS, RECALLS), ask=Model())
+    with sengine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE subject_id = 'org:registry_name:pfizer'")).scalar_one() == 0
