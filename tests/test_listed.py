@@ -183,3 +183,26 @@ def test_the_review_table_sets_the_checked_category_and_drops_the_note(tmp_path)
     bad.write_text("code\tcategory\n08143\t糖果\n", encoding="utf-8")
     with pytest.raises(SystemExit):
         listed_table.read_review(str(bad))
+
+
+def test_news_page_is_optional_and_checked():
+    good = {"url": "https://x.com/news", "mode": "static", "body": "store"}
+    listed.validate(doc(row(news_page=good)))
+    listed.validate(doc(row(news_page={**good, "mode": "browser", "detail_mode": "static", "body": "title_only", "note": "条款"})))
+    listed.validate(doc(row(news_page={**good, "skip": "robots 禁止"})))
+    bad(doc(row(news_page="x")), "news_page")
+    bad(doc(row(news_page={**good, "url": "ftp://x"})), "url")
+    bad(doc(row(news_page={**good, "mode": "js"})), "mode")
+    bad(doc(row(news_page={**good, "detail_mode": "rss"})), "detail_mode")
+    bad(doc(row(news_page={**good, "body": "all"})), "body")
+    bad(doc(row(news_page={**good, "skip": ""})), "skip")
+    bad(doc(row(news_page={**good, "extra": 1})), "不认识的键")
+    bad(doc(row(news_page=good), row(exchange="HKEX", code="01276", news_page=good)), "只写一行")
+
+
+def test_the_real_file_has_a_news_page_for_the_trial_companies():
+    data = listed.load()
+    pages = {r["name_cn"]: r["news_page"] for r in data["orgs"] if r.get("news_page")}
+    assert len(pages) == 10
+    assert pages["上海复星医药（集团）股份有限公司"]["body"] == "title_only" and pages["再鼎医药"]["body"] == "title_only"
+    assert pages["康方生物"]["skip"] and pages["信达生物"]["mode"] == "rss"

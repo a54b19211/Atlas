@@ -1,5 +1,5 @@
 {
-  "version": "l1.20261202.4",
+  "version": "l1.20261202.5",
   "description": "上市药企名单：人写，不用模型猜",
   "orgs": [
     {
@@ -25,7 +25,12 @@
         "doc": "2025年年度报告 第5页"
       },
       "china_relation": "cn_company",
-      "uscc": "9132070070404786XB"
+      "uscc": "9132070070404786XB",
+      "news_page": {
+        "url": "https://www.hengrui.com/media/index.html",
+        "mode": "static",
+        "body": "store"
+      }
     },
     {
       "name_cn": "上海复星医药（集团）股份有限公司",
@@ -49,7 +54,14 @@
         "kind": "注册地",
         "doc": "2025年年度报告 第9页"
       },
-      "china_relation": "cn_company"
+      "china_relation": "cn_company",
+      "news_page": {
+        "url": "https://www.fosunpharma.com/news/dynamic.html",
+        "mode": "browser",
+        "detail_mode": "static",
+        "body": "title_only",
+        "note": "官网法律声明：得到书面许可之后方能使用本网站材料（12-02 产品裁定：只记标题、日期、链接，不存正文）"
+      }
     },
     {
       "name_cn": "百济神州有限公司",
@@ -75,7 +87,14 @@
         "doc": "2025年年度报告 第7页"
       },
       "china_relation": "dual",
-      "uscc": "无"
+      "uscc": "无",
+      "news_page": {
+        "url": "https://beonemedicines.com/",
+        "mode": "static",
+        "detail_mode": "browser",
+        "body": "store",
+        "skip": "IR 站新闻详情页对自动读取回出错页（Something went wrong），不绕；消息从 SEC 和港交所公告看"
+      }
     },
     {
       "name_cn": "四川百利天恒药业股份有限公司",
@@ -124,7 +143,12 @@
         "kind": "注册地",
         "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688180，查看日期 2026-11-30"
       },
-      "china_relation": "cn_company"
+      "china_relation": "cn_company",
+      "news_page": {
+        "url": "https://www.junshipharma.com/news/",
+        "mode": "static",
+        "body": "store"
+      }
     },
     {
       "name_cn": "荣昌生物制药（烟台）股份有限公司",
@@ -149,7 +173,12 @@
         "kind": "注册地",
         "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688331，查看日期 2026-11-30"
       },
-      "china_relation": "cn_company"
+      "china_relation": "cn_company",
+      "news_page": {
+        "url": "https://www.remegen.com/?v=listing&cid=114",
+        "mode": "static",
+        "body": "store"
+      }
     },
     {
       "name_cn": "诺诚健华医药有限公司",
@@ -1340,7 +1369,13 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "H1 代码、hkex_stock_id＝1000196617、按线索代码 06990 查（英文名 Kelun-Biotech 查无结果）；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 SKB BIO｜name_cn 暂用识别名，待核",
-      "category_note": "按名称初分，未核"
+      "category_note": "按名称初分，未核",
+      "news_page": {
+        "url": "https://www.kelun-biotech.com/newsCenter.aspx?mid=18",
+        "mode": "static",
+        "body": "store",
+        "skip": "新闻条目的链接是微信公众号文章（藏在隐藏字段里），不读微信；消息从交易所公告看"
+      }
     },
     {
       "name_cn": "石药集团",
@@ -1385,7 +1420,14 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "H1 代码、hkex_stock_id＝1000057951、按英文名 Zai Lab 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 ZAI LAB｜name_cn 暂用识别名，待核",
-      "category_note": "按名称初分，未核"
+      "category_note": "按名称初分，未核",
+      "news_page": {
+        "url": "https://www.zailaboratory.com/press/",
+        "mode": "browser",
+        "detail_mode": "static",
+        "body": "title_only",
+        "note": "官网条款：只能为了解或购买产品而使用，不得为其他目的使用、复制、分发（12-02 产品裁定：只记标题、日期、链接，不存正文）"
+      }
     },
     {
       "name_cn": "和黄医药",
@@ -1400,7 +1442,13 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "H1 代码、hkex_stock_id＝1000001102、按英文名 HUTCHMED 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 HUTCHMED｜name_cn 暂用识别名，待核",
-      "category_note": "按名称初分，未核"
+      "category_note": "按名称初分，未核",
+      "news_page": {
+        "url": "https://www.hutch-med.com/news/news-press-releases/",
+        "mode": "static",
+        "body": "store",
+        "skip": "服务器上证书校验失败，不关校验、不换办法；消息从交易所公告看"
+      }
     },
     {
       "name_cn": "信达生物",
@@ -1415,7 +1463,13 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "H2 代码、hkex_stock_id＝202911、按英文名 Innovent 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 INNOVENT BIO｜name_cn 暂用识别名，待核",
-      "category_note": "按名称初分，未核"
+      "category_note": "按名称初分，未核",
+      "news_page": {
+        "url": "https://www.prnasia.com/mediaroom/listpage-12547-all-1.rss",
+        "mode": "rss",
+        "body": "store",
+        "note": "美通社信达企业新闻室的订阅源（12-02 产品裁定：照采，只内部分析、不对外转载）"
+      }
     },
     {
       "name_cn": "康方生物",
@@ -1430,7 +1484,13 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "H2 代码、hkex_stock_id＝1000035461、按英文名 Akeso 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 AKESO｜name_cn 暂用识别名，待核",
-      "category_note": "按名称初分，未核"
+      "category_note": "按名称初分，未核",
+      "news_page": {
+        "url": "https://www.akesobio.com/cn/media/akeso-news/",
+        "mode": "static",
+        "body": "store",
+        "skip": "官网 robots 对所有爬虫写 Disallow: /（12-01 实测）；消息从交易所公告看"
+      }
     },
     {
       "name_cn": "中国生物制药",

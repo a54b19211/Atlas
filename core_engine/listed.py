@@ -23,6 +23,12 @@ CODE_PATTERN = {"HKEX": r"\d{5}", "SSE": r"\d{6}", "SZSE": r"\d{6}", "BSE": r"\d
                 "NASDAQ": r"[A-Z][A-Z.\-]{0,5}", "OTC": r"[A-Z][A-Z.\-]{0,5}", "NYSE": r"[A-Z][A-Z.\-]{0,5}"}
 CATEGORY_NOTE = "按名称初分，未核"  # 类别还没人核过的条目带这句；核过的去掉
 BUILTIN_KEYS = {"HKEX": r"\d{5}", "US": r"[A-Z][A-Z.\-]{0,5}"}
+# 新闻栏目（M64，可选）：一家公司的官网新闻栏目放在它的一行上（同一个 name_cn 只写一行）。
+# mode：static 简单请求读列表页、browser 列表页靠脚本要用浏览器、rss 订阅源；body：store 存正文、title_only 只记标题日期链接
+#（官网条款写明“未经书面许可不得使用/复制”的）；skip 写了就不读，写原因。
+NEWS_MODES = ("static", "browser", "rss")
+NEWS_BODY = ("store", "title_only")
+MODES_TEXT, BODY_TEXT = "、".join(NEWS_MODES), "、".join(NEWS_BODY)
 
 
 class ListedInvalid(Exception):
@@ -41,7 +47,7 @@ def validate(data: dict) -> None:
     rows = data.get("orgs")
     if not isinstance(rows, list):
         raise ListedInvalid("orgs 不是列表")
-    seen, by_name = set(), {}
+    seen, by_name, news_seen = set(), {}, set()
     for i, row in enumerate(rows):
         where = f"orgs[{i}] {row.get('name_cn') if isinstance(row, dict) else ''}"
         if not isinstance(row, dict):
@@ -63,6 +69,8 @@ def validate(data: dict) -> None:
             raise ListedInvalid(f"{where}：source {row['source']!r} 不认识")
         if "active" in row and not isinstance(row["active"], bool):
             raise ListedInvalid(f"{where}：active 要是 true 或 false")
+        if row.get("news_page") is not None:
+            check_news_page(where, row["news_page"], row["name_cn"], news_seen)
         key = (row["exchange"], row["code"])
         if key in seen:
             raise ListedInvalid(f"{where}：{key} 重复")
@@ -80,6 +88,25 @@ def validate(data: dict) -> None:
         known = (data.get("builtin_categories") or {}).get(market, {})
         if market not in BUILTIN_KEYS or any(c not in known for c in codes):
             raise ListedInvalid(f"builtin_category_unreviewed {market}：有不在 builtin_categories 里的代码")
+
+
+def check_news_page(where: str, page, name_cn: str, seen: set) -> None:
+    if not isinstance(page, dict):
+        raise ListedInvalid(f"{where}：news_page 不是对象")
+    if name_cn in seen:
+        raise ListedInvalid(f"{where}：同一个 name_cn 的 news_page 只写一行")
+    seen.add(name_cn)
+    if not re.fullmatch(r"https?://\S+", str(page.get("url") or "")):
+        raise ListedInvalid(f"{where}：news_page.url 要是 http(s) 网址")
+    if page.get("mode") not in NEWS_MODES or page.get("detail_mode", "static") not in NEWS_MODES[:2]:
+        raise ListedInvalid(f"{where}：news_page.mode 要是 {MODES_TEXT}，detail_mode 要是 static 或 browser")
+    if page.get("body") not in NEWS_BODY:
+        raise ListedInvalid(f"{where}：news_page.body 要是 {BODY_TEXT}")
+    for key in ("skip", "note"):
+        if key in page and not str(page[key] or "").strip():
+            raise ListedInvalid(f"{where}：news_page.{key} 写了就要有内容（不读的写原因）")
+    if set(page) - {"url", "mode", "detail_mode", "body", "skip", "note"}:
+        raise ListedInvalid(f"{where}：news_page 有不认识的键")
 
 
 def norms_of(row: dict) -> set[str]:
