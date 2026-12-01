@@ -90,10 +90,10 @@ cd frontend && npm run dev                      # 页面 http://localhost:5174�
 
 ## 全球药物试验（M53）
 
-把底账里 ClinicalTrials 现行版本中的干预性药物试验（干预类型含药物、生物制品、基因治疗）都建成试验对象，带试的药、治的病、申办方；不判全球申办方的国家，不改普查盘。
+把底账里 ClinicalTrials 现行版本中的干预性药物试验（干预类型含药物、生物制品、基因治疗）都建成试验对象，带试的药、治的病、申办方；申办方国家和普查重算同一条判法（只看名字问模型）：普查盘外的标"模型判定未复核"，判成中国的标"需复核"、复核前不算中国；不改普查盘和申办方表。
 
 - `scripts/atlas.sh run core_engine.global_trials scan --full --confirm-quiet`：读 fabric 全量，摘要存暂存表，打印试验数。读之前要确认不在 M42、M43 写库的时段；禁读标记文件 `/data/tmp/fabric-quiet-hold` 在就不读（运行中每 20 页复查）。
-- `... global_trials apply [--redo]`：暂存 → 对象和说法，标"在不在普查盘里"，打印汇总；不读 fabric，药名规则变了用 `--redo` 重洗。
+- `... global_trials apply [--redo]`：暂存 → 对象和说法，标"在不在普查盘里"，判普查盘外申办方的国家，打印汇总；不读 fabric，药名规则变了用 `--redo` 重洗。
 - `... global_trials update --confirm-quiet`：每周增量（按发布序号读 `/changes`），排在每周普查之后。`status` 只看汇总。
 - 限量、页间隔、标记文件路径在 `ontology/global_trials.json`；表在 V030；接口 `GET /api/global-trials/summary`、`/api/global-trials/{nct}`。
 
@@ -231,3 +231,10 @@ scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场�
 - **命名**：禁止「该药」「这家公司」这类模糊名；Drug/Target/Indication/Pathway 必填 `name_en`，中英名互作别名；剂型后缀（片、胶囊）要规范，复方不拆。
 
 **PrimeKG 锚点**：库里导入了 PrimeKG 的 4 类节点约 5.5 万个（Drug 来自 DrugBank、Indication 来自 MONDO、Target 来自 NCBI Gene、Pathway 来自 Reactome），`canonical_source='primekg'`、`is_verified=true`，只导了节点，没导关系边。监管文档里没有这些外部 ID，抽出来的实体只能靠名字规范化 + 语义对齐连到它们；目前对齐率还是 0，`is_verified=true` 实际上等于「来自 PrimeKG」。
+
+## 药对象返工（M52）
+
+- `scripts/atlas.sh run core_engine.drug_recheck old-route [--apply]`：只出现在 trial.studies、不在任何试验组药里的药对象，用 M10 规则重判；判不过的写 `drug.name_check`（不计入药数）。默认只读。
+- `... drug_recheck dirty-codes`：只列研发代号对象里看着不干净的，不写。
+- `... drug_recheck merge-known [--apply]`：按 `ontology/drug_merges.json` 合并药对象（来路 reviewed）；人工复核过的药不会被 `drug_identity resolve` 盖掉。
+- NCI 术语库、ChEMBL 放 `/data/reference/`（`ontology/drug_identity.json` 的 `pubdb.base_dir`），用 `core_engine.public_db import --file` 读本地文件。

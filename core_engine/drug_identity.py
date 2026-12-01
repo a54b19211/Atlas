@@ -18,7 +18,7 @@ from pathlib import Path
 from loguru import logger
 from sqlalchemy import text
 
-from core_engine.objects import append_claim, clean_generic_name, find_dev_codes, load_drug_words, normalize_name, object_id
+from core_engine.objects import _latest, append_claim, clean_generic_name, find_dev_codes, load_drug_words, normalize_name, object_id
 from disambiguation.drug_flow import DrugIndex, code_of, resolve_one, tumor_of
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_identity.json"
@@ -244,6 +244,8 @@ def write_identity(engine, res: dict[str, dict]) -> int:
     added = 0
     with engine.begin() as conn:
         for oid, r in res.items():
+            if (_latest(conn, oid, "drug.identity") or {}).get("method") == "reviewed":
+                continue  # 人工复核过的（含 drug_recheck 的合并）不被自动结果盖掉
             i = r["identity"]
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
                                          "version_id": None, "quote": (i.get("matched_name") or i["reason"])[:300]})

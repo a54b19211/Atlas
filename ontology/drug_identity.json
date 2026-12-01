@@ -80,7 +80,7 @@
   "pubdb": {
     "proxy": "http://127.0.0.1:7890",
     "user_agent": "Mozilla/5.0 (compatible; registry-census/1.0)",
-    "base_dir": "/data/skeleton",
+    "base_dir": "/data/reference",
     "ncit": {
       "base_url": "https://evs.nci.nih.gov/ftp1/NCI_Thesaurus/",
       "file": "Thesaurus.FLAT.zip",
