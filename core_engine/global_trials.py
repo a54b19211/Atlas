@@ -67,6 +67,24 @@ def extract_of(item: dict) -> dict:
             "source_updated_at": item.get("source_updated_at"), "facts": {k: f.get(k) for k in keys if k in f}}
 
 
+def _keep_unmatched_conditions(claims: list[dict], facts: dict):
+    """12-02 裁定：对不上 MeSH 词表的病名，登记原话原样留一条 {"term": 原话, "unmatched": True}（不给 object_id，不建病对象）。
+    产品 12-02 再定：只给"一个标准词都没对上"（condition_mesh 为空）的试验留原话；对上任何一个词条的试验不加（原话在资料库原件里）。同一句原话只留一条。"""
+    cl = next((c for c in claims if c["predicate"] == "trial.conditions"), None)
+    if cl is None:
+        return
+    value = list(cl["value"] or [])
+    if value:
+        return
+    seen = set()
+    for raw in facts.get("conditions") or []:
+        t = str(raw or "").strip()
+        if t and t.casefold() not in seen:
+            seen.add(t.casefold())
+            value.append({"term": t, "unmatched": True})
+    cl["value"] = value
+
+
 def global_plan(extract: dict) -> dict | None:
     """一个暂存条目 → {nct, version_id, objects, claims}。用 M10 的 trial_plan，再去掉 M53 不写的，加两条新说法。
     不写 trial.studies、trial.site_countries；对照药不建对象。org.country 由 apply 在判国家之后追加（只给申办方表外的）。"""
@@ -83,6 +101,7 @@ def global_plan(extract: dict) -> dict | None:
     anc = [{"id": str(m["id"]), "term": str(m.get("term") or "")} for m in facts.get("condition_mesh_ancestors") or []
            if (m or {}).get("id")]
     claims.append({**base, "predicate": "trial.condition_ancestors", "value": anc, "quote": "; ".join(a["id"] for a in anc)})
+    _keep_unmatched_conditions(claims, facts)
     objs = [o for o in [plan["trial"], plan["org"], *plan["extra"]] if o]
     return {"nct": plan["nct"], "version_id": plan["version_id"], "objects": objs, "claims": claims, "org": plan["org"],
             "lead_class": plan.get("lead_class")}

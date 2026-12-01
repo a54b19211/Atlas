@@ -140,7 +140,7 @@ def drugs_from_atlas(conn, cfg: dict, limit: int | None = None) -> tuple[list[di
             alias_of[it["drug"]].update(it.get("other_names") or [])
     cond = {}
     for c in conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value, quote FROM atlas_claims WHERE predicate='trial.conditions' ORDER BY subject_id, claim_id DESC")):
-        cond[c.subject_id] = ([x["object_id"].rsplit(":", 1)[-1] for x in c.value or []], c.quote or "")
+        cond[c.subject_id] = ([x["object_id"].rsplit(":", 1)[-1] for x in c.value or [] if x.get("object_id")], c.quote or "")  # 没对上词表的没有 object_id
     anc = {}
     ncts = sorted(t.rsplit(":", 1)[-1] for ts in trials_of.values() for t in ts)
     for i in range(0, len(ncts), 1000):

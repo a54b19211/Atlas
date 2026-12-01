@@ -262,3 +262,48 @@ def test_no_country_writes_trials_without_asking_model_and_max_batches_stops_ear
     assert "trial.sponsor" in [p for p, _ in claims_of(gengine, "NCT30000003")]
     with gengine.begin() as conn:
         assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate = 'org.country'")).scalar() == 0
+
+
+# ── 12-02：对不上词表的病名原样留一条 ──────────────────────────────────────
+def _cond_plan(conditions, mesh):
+    it = item("NCT00000009")
+    it["facts"]["conditions"], it["facts"]["condition_mesh"] = conditions, mesh
+    plan = gt.global_plan(gt.extract_of(it))
+    return next(c for c in plan["claims"] if c["predicate"] == "trial.conditions"), plan
+
+
+def test_conditions_with_any_matched_term_get_no_raw_text_added():
+    c, plan = _cond_plan(["AML", "Patients With Rare Weird Disease"], [{"id": "D015470", "term": "Leukemia"}])
+    assert c["value"] == [{"object_id": "condition:mesh:D015470", "term": "Leukemia"}]
+    assert [o["object_id"] for o in plan["objects"] if o["kind"] == "condition"] == ["condition:mesh:D015470"]
+
+
+def test_conditions_all_unmatched_is_no_longer_an_empty_list():
+    c, plan = _cond_plan(["  Long registry sentence about prostate cancer  ", "long registry sentence about PROSTATE cancer"], [])
+    assert c["value"] == [{"term": "Long registry sentence about prostate cancer", "unmatched": True}]  # 去首尾空白，同句不重复
+    assert not [o for o in plan["objects"] if o["kind"] == "condition"]
+    assert _cond_plan([], [])[0]["value"] == []  # 登记上本来就没写：仍是空列表
+
+
+def test_unmatched_conditions_are_written_once_and_redo_does_not_append_again(gengine, cfg):
+    it = item("NCT00000001")
+    it["facts"]["conditions"] = ["Leukemia", "Some free text disease"]
+    gt.scan_full(gengine, cfg, confirm=True, fetch=Fabric([[it]]), sleep=lambda s: None)
+    gt.apply(gengine, cfg, countries=False)
+    n = lambda: len([1 for p, _ in claims_of(gengine, "NCT00000001") if p == "trial.conditions"])  # noqa: E731
+    val = dict(claims_of(gengine, "NCT00000001"))["trial.conditions"]
+    assert val == [{"object_id": "condition:mesh:D015470", "term": "Leukemia"}] and n() == 1
+    it2 = item("NCT00000002")
+    it2["facts"]["conditions"], it2["facts"]["condition_mesh"] = ["Some free text disease"], []
+    gt.scan_full(gengine, cfg, confirm=True, fetch=Fabric([[it2]]), sleep=lambda s: None)
+    gt.apply(gengine, cfg, countries=False)
+    assert dict(claims_of(gengine, "NCT00000002"))["trial.conditions"] == [{"term": "Some free text disease", "unmatched": True}]
+    assert gt.apply(gengine, cfg, redo=True, countries=False)["claims_added"] == 0 and n() == 1
+
+
+def test_readers_tolerate_unmatched_conditions():
+    from core_engine import object_page, programs
+    v = [{"object_id": "condition:mesh:D015470", "term": "Leukemia"}, {"term": "free text", "unmatched": True}]
+    assert programs._combos([{"object_id": "drug:dev_code:X1", "name": "X1"}],
+                            [c for c in v if c.get("object_id")])[0]["mesh"] == "D015470"
+    assert object_page.render("trial.conditions", v) == "Leukemia、free text（没对上词表）"

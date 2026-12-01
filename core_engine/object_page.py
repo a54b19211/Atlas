@@ -109,6 +109,8 @@ def _plain(value) -> str:
     if isinstance(value, dict):
         if "name" in value and isinstance(value["name"], str):
             return value["name"]
+        if value.get("unmatched") and isinstance(value.get("term"), str):
+            return f"{value['term']}（没对上词表）"
         return "；".join(x for k, v in value.items() if k not in HIDDEN_KEYS for x in [_plain(v)] if x)
     return str(value)
 

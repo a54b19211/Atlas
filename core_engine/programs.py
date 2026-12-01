@@ -135,7 +135,7 @@ def _check(state: dict, rules: dict, count, now: datetime) -> dict:
     任何一次取不到就整个抛出，不留半个结论。"""
     value = _base_value(state, rules)
     drugs = ((state["trial.test_drugs"] or {}).get("value") or {}).get("drugs") or []
-    conditions = (state["trial.conditions"] or {}).get("value") or []
+    conditions = [c for c in (state["trial.conditions"] or {}).get("value") or [] if c.get("object_id")]  # 没对上词表的（unmatched）不查
     posted = None
     try:
         posted = date.fromisoformat(str(value["first_posted"])[:10])
