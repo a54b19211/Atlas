@@ -19,6 +19,7 @@ SQL_TIMEOUT = "30s"
 KIND_COUNTRY, KIND_SAME_DRUG, KIND_SAME_COMPANY = "country", "same_drug", co.KIND_SAME_COMPANY
 PENDING_KINDS = ("country", "same_drug", "not_drug_name", "same_company")
 PENDING_STATUS = "待人核"
+COUNTRY_ZH = {"CN": "中国", "HK": "中国香港", "MO": "中国澳门", "TW": "中国台湾", "US": "美国", "unknown": "国别不明", "JP": "日本", "KR": "韩国", "GB": "英国", "DE": "德国"}
 CONFIRMED_SAME, CONFIRMED_DIFFERENT, REVOKED_STATUS = "已确认同一个", "确认不同", "已撤销"
 MAX_CHAIN = 5
 
@@ -381,7 +382,7 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
         orgs = [dict(r) for r in conn.execute(text(
-            "SELECT s.name_norm, s.name, s.country, s.country_method FROM atlas_sponsors s "
+            "SELECT s.name_norm, s.name, s.country, s.country_method, s.known_trials FROM atlas_sponsors s "
             "WHERE s.needs_review AND s.reviewed_at IS NULL ORDER BY s.name_norm")).mappings()]
         pairs = {}
         for r in conn.execute(text(
@@ -415,7 +416,9 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "country"):
         for o in orgs:
             oid = f"org:registry_name:{o['name_norm']}"
-            rows.append(row("country", oid, o["name"], None, None, f"模型判为{o['country']}，标了要复核", ot.get(oid, [])))
+            r = row("country", oid, o["name"], None, None, ("模型判不出国别，标了要复核" if o["country"] == "unknown" else f"模型判为{COUNTRY_ZH.get(o['country'], o['country'])}，标了要复核"), ot.get(oid, []))
+            r["trials"] = max(r["trials"], o["known_trials"] or 0)  # 普查盘里登记的试验数（试验对象还没入库的公司也有数）
+            rows.append(r)
     if kind in (None, "same_drug"):
         for (x, y), v in sorted(pairs.items()):
             rows.append(row("same_drug", x, names.get(x, x), y, names.get(y, y), (v.get("evidence") or "可能是同一个，待人核"),
