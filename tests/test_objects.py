@@ -32,7 +32,8 @@ def test_trial_plan():
     plan = objects.trial_plan(ITEM)
     assert plan["trial"]["object_id"] == "trial:nct:NCT01234567"
     assert plan["org"]["object_id"] == "org:registry_name:jiangsu hengrui medicine"
-    assert sorted(d["object_id"] for d in plan["drugs"]) == ["drug:dev_code:SHR1316", "drug:name:carboplatin"]
+    assert sorted(d["object_id"] for d in plan["studies_drugs"]) == ["drug:dev_code:SHR1316", "drug:name:carboplatin"]
+    assert "drugs" not in plan  # 12-01：trial.studies 老路子只写说法，不再有药对象要建
     by = {c["predicate"]: c for c in plan["claims"]}
     assert set(by) == {"trial.phase", "trial.status", "trial.sponsor", "trial.studies", "trial.site_countries",
                        "trial.test_drugs", "trial.conditions"}

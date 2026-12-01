@@ -7,7 +7,9 @@
      drug 按研发代号（dev_code，像 ABC-123、ISM001-055）或规范化的干预名（name）。
   3. 追加说法 trial.phase / trial.status / trial.sponsor / trial.studies / trial.site_countries（method=registry，quote 是原文）；
      和这个对象这个谓词最新一条一样（值和方法都一样）就不追加，所以可以重复调用。
-  4. org.country：登记库没有申办方国家，按名问一次模型（atlas_org_country_cache），记 method=model。
+  4. org.country：登记库没有申办方国家，按名问一次模型（atlas_org_country_cache），记 method=model；
+     判法和普查重算是同一段（census.judge_sponsor_countries），说法里带 country_method 和 needs_review。
+     药对象只建 trial.test_drugs 那条规则路（M10）的；trial.studies 只写说法，不建药对象。
 清库（M40）：python -m core_engine.objects reset --dry-run | --confirm，见文件末尾的 reset。
 按登记号同步（M41-R7）：python -m core_engine.objects sync-ncts NCT... ，见 sync_ncts。
 """
@@ -15,7 +17,6 @@ import json
 import re
 import unicodedata
 from functools import lru_cache
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -422,6 +423,8 @@ def trial_plan(item: dict) -> dict | None:
         claims.append({"predicate": "trial.sponsor", "value": {"object_id": org["object_id"], "name": sponsor},
                        "quote": sponsor})
 
+    # trial.studies：老路子（所有药类干预、只去 placebo）只写这条说法，不再新建药对象（12-01 裁定）；
+    # 药对象只由下面 M10 的 trial.test_drugs 那条规则路建
     drugs = {}
     for iv in facts.get("interventions") or []:
         iv = iv or {}
@@ -472,8 +475,9 @@ def trial_plan(item: dict) -> dict | None:
     source_date = _day((item.get("source_updated_at") or {}).get("value"))  # M10-R1：登记更新公布日
     for c in claims:
         c.update(subject_id=trial["object_id"], method="registry", version_id=vid, source_date=source_date)
-    return {"version_id": vid, "nct": nct, "trial": trial, "org": org, "drugs": list(drugs.values()),
-            "extra": extra, "claims": claims, "countries": countries}
+    return {"version_id": vid, "nct": nct, "trial": trial, "org": org, "studies_drugs": list(drugs.values()),
+            "extra": extra, "claims": claims, "countries": countries,
+            "lead_class": str(lead.get("class") or "").upper() or None if isinstance(lead, dict) else None}
 
 
 # ── fabric 和模型 ─────────────────────────────────────────────────────
@@ -556,44 +560,36 @@ def sync_trials(version_ids: list[str], engine=None, fetch=fetch_versions, ask=a
         else:
             skipped.append(item.get("version_id"))
 
-    # 国家：缓存里没有的名，每个名只问一次，最多 4 个并发
-    names = sorted({p["org"]["id_value"] for p in plans if p["org"]})
-    cached = {}
-    if names:
-        with engine.begin() as conn:
-            cached = {r.name_norm: dict(r._mapping) for r in conn.execute(text(
-                "SELECT name_norm, country, reason, model FROM atlas_org_country_cache WHERE name_norm = ANY(:n)"),
-                {"n": names})}
-    todo = {}
+    # 国家：和普查重算同一段程序（census.judge_sponsor_countries，M7-R1）：缓存里没有的名问一次模型，
+    # 只看名字、不给试验点国家；判定方式和要复核的标记一起写进说法
+    from core_engine import census
+
+    names, classes = {}, {}
     for p in plans:
-        if p["org"] and p["org"]["id_value"] not in cached and p["org"]["id_value"] not in todo:
-            todo[p["org"]["id_value"]] = (p["org"]["name"], p["countries"])
-    with ThreadPoolExecutor(LLM_WORKERS) as pool:
-        answers = dict(zip(todo, pool.map(lambda v: ask(*v), todo.values())))
-    if todo:
-        logger.info(f"[objects] 模型判定申办方国家 {len(todo)} 个")
+        if p["org"]:
+            names.setdefault(p["org"]["id_value"], p["org"]["name"])
+            classes.setdefault(p["org"]["id_value"], p["lead_class"])
+    judged, asked = census.judge_sponsor_countries(engine, names, ask, classes) if names else ({}, {"asked": 0})
+    if asked["asked"]:
+        logger.info(f"[objects] 模型判定申办方国家 {asked['asked']} 个")
 
     results = []
     with engine.begin() as conn:
-        for norm, a in answers.items():
-            conn.execute(text("INSERT INTO atlas_org_country_cache (name_norm, country, reason, model) "
-                              "VALUES (:n, :country, :reason, :model) ON CONFLICT (name_norm) DO NOTHING"),
-                         {"n": norm, **a})
-            cached[norm] = {"name_norm": norm, **a}
         for p in plans:
-            for obj in [p["trial"], p["org"], *p["drugs"], *p["extra"]]:
+            for obj in [p["trial"], p["org"], *p["extra"]]:
                 if obj:
                     _upsert_object(conn, obj)
             claims = list(p["claims"])
             if p["org"]:
-                c = cached[p["org"]["id_value"]]
+                c = judged[p["org"]["id_value"]]
                 claims.append({"subject_id": p["org"]["object_id"], "predicate": "org.country", "method": "model",
-                               "value": {"country": c["country"], "reason": c["reason"], "model": c["model"]},
+                               "value": {"country": c["country"], "reason": c["reason"], "model": c["model"],
+                                         "country_method": c["country_method"], "needs_review": c["needs_review"]},
                                "version_id": p["version_id"], "quote": p["org"]["name"]})
             added = sum(append_claim(conn, c) for c in claims)
             results.append({"version_id": p["version_id"], "nct": p["nct"], "trial_id": p["trial"]["object_id"],
                             "claims_added": added})
-    return {"items": results, "missing": missing, "skipped": skipped, "countries_asked": len(todo)}
+    return {"items": results, "missing": missing, "skipped": skipped, "countries_asked": asked["asked"]}
 
 
 def sync_ncts(ncts: list[str], engine=None, current=fetch_current_versions, fetch=fetch_versions,

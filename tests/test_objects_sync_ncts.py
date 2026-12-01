@@ -129,3 +129,78 @@ def test_old_claims_without_a_date_get_a_dated_copy_once_and_the_api_shows_the_n
     t = objects.get_trial("NCT00000001", engine=engine)
     assert [d["object_id"] for d in t["test_drugs"]] == ["drug:dev_code:SHR1316"]
     assert [c["object_id"] for c in t["conditions"]] == ["condition:mesh:D000001"] and t["first_posted"] == "2024-04-26"
+
+
+# ── 12-01：判申办方国家只有一条路（和普查重算同一段程序）；药对象只留 M10 一条路 ──────────────
+def one_trial(sponsor, vid="v1", nct="NCT00000001", **facts):
+    item = version(nct, sponsor, vid)
+    item["facts"] = {**item["facts"], **facts}
+    return item
+
+
+def org_country(engine, norm):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT value FROM atlas_claims WHERE predicate='org.country' AND subject_id=:s "
+                                 "ORDER BY claim_id DESC LIMIT 1"), {"s": f"org:registry_name:{norm}"}).scalar()
+
+
+def test_a_new_sponsor_is_asked_without_the_trial_site_countries_and_both_marks_are_written(engine):
+    item = one_trial("Reason Biopharma Inc")  # 试验点是 China、Japan
+    seen = []
+
+    def ask(name, countries):
+        seen.append((name, countries))
+        return {"country": "US", "reason": "r", "model": "m"}
+
+    got = objects.sync_trials(["v1"], engine=engine, fetch=lambda ids: ([item], []), ask=ask)
+    assert seen == [("Reason Biopharma Inc", [])] and got["countries_asked"] == 1  # 不传试验点国家
+    value = org_country(engine, "reason biopharma")
+    assert value == {"country": "US", "reason": "r", "model": "m", "country_method": "model", "needs_review": False}
+
+
+def test_a_model_china_answer_for_a_sponsor_not_in_the_census_table_needs_review_and_is_not_china_until_reviewed(engine):
+    item = one_trial("Fujian Shengdi Pharmaceutical Co., Ltd.")
+    ask = lambda name, countries: {"country": "CN", "reason": "r", "model": "m"}  # noqa: E731
+    objects.sync_trials(["v1"], engine=engine, fetch=lambda ids: ([item], []), ask=ask)
+    value = org_country(engine, "fujian shengdi pharmaceutical")
+    assert value["country"] == "CN" and value["country_method"] == "model" and value["needs_review"] is True
+    sponsor = objects.get_trial("NCT00000001", engine=engine)["sponsor"]
+    assert sponsor["country"] is None and sponsor["china"] is False  # 申办方表里没有它：复核前不算中国
+
+
+def test_a_sponsor_in_the_census_table_takes_its_country_method_and_review_mark_from_the_table(engine):
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, needs_review) VALUES "
+                          "('hutchmed', 'Hutchmed Limited', 'CN', 'model', FALSE), "
+                          "('kyntra bio', 'Kyntra Bio', 'CN', 'model', TRUE)"))
+    ask = lambda name, countries: {"country": "CN", "reason": "r", "model": "m"}  # noqa: E731
+    items = [one_trial("Hutchmed", "v1", "NCT00000001"), one_trial("Kyntra Bio", "v2", "NCT00000002")]
+    objects.sync_trials(["v1", "v2"], engine=engine, fetch=lambda ids: (items, []), ask=ask)
+    assert org_country(engine, "hutchmed")["needs_review"] is False
+    assert org_country(engine, "kyntra bio")["needs_review"] is True
+    assert objects.get_trial("NCT00000001", engine=engine)["sponsor"]["china"] is True
+
+
+def test_the_sync_and_the_census_recompute_judge_through_the_same_function(engine, monkeypatch):
+    from core_engine import census
+
+    calls = []
+    real = census.resolve_countries
+    monkeypatch.setattr(census, "resolve_countries", lambda *a, **kw: calls.append(kw) or real(*a, **kw))
+    item = one_trial("Acme Bio")
+    objects.sync_trials(["v1"], engine=engine, fetch=lambda ids: ([item], []),
+                        ask=lambda n, c: {"country": "US", "reason": "r", "model": "m"})
+    assert len(calls) == 1 and not calls[0].get("hints") and "table" not in calls[0]  # 同一个入口，只看名字的缓存、不给提示
+
+
+def test_trial_studies_is_still_written_as_a_claim_but_makes_no_drug_object(engine):
+    item = one_trial("Reason Biopharma Inc", arm_groups=[{"type": "EXPERIMENTAL", "interventionNames": ["Drug: SHR-1316"]},
+                                                         {"type": "ACTIVE_COMPARATOR", "interventionNames": ["Drug: Carboplatin"]}],
+                     interventions=[{"type": "DRUG", "name": "SHR-1316"}, {"type": "DRUG", "name": "Carboplatin"}])
+    objects.sync_trials(["v1"], engine=engine, fetch=lambda ids: ([item], []),
+                        ask=lambda n, c: {"country": "US", "reason": "r", "model": "m"})
+    with engine.connect() as conn:
+        drugs = sorted(conn.execute(text("SELECT object_id FROM atlas_objects WHERE kind='drug'")).scalars())
+        studies = conn.execute(text("SELECT value FROM atlas_claims WHERE predicate='trial.studies'")).scalar()
+    assert drugs == ["drug:dev_code:SHR1316"]  # 只有 trial.test_drugs（试验组）那条路建；对照组的卡铂不建
+    assert sorted(d["object_id"] for d in studies) == ["drug:dev_code:SHR1316", "drug:name:carboplatin"]  # 说法照写

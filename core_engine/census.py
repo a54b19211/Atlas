@@ -27,6 +27,7 @@ from core_engine.objects import LLM_WORKERS, ask_country, normalize_name
 CENSUS_FILE = Path(__file__).resolve().parents[1] / "ontology" / "census.json"
 PLACES_FILE = Path(__file__).resolve().parents[1] / "ontology" / "cn_places.json"
 CN_CODES = ("CN", "HK", "MO")
+COUNTRY_METHOD = "model"  # 模型只看名字判的国家（R1）；带试验点国家再问的记 model_sites（R10）
 CN_SITE_COUNTRIES = {"China", "Hong Kong", "Macau"}
 CACHE_TABLES = ("atlas_org_country_cache", "atlas_org_country_sites_cache")
 ASK_CHUNK = 200  # 问模型每 200 个名写一次缓存，中途断了不白问
@@ -405,6 +406,42 @@ def resolve_countries(engine, names: dict[str, str], ask=None, table: str = "atl
     return cached, {"asked": len(todo), "failed": failed, "seconds": round(time.time() - started, 1)}
 
 
+def judge_sponsor_countries(engine, names: dict[str, str], ask=None,
+                            lead_classes: dict[str, str | None] | None = None) -> tuple[dict[str, dict], dict]:
+    """判一批申办方名的国家，普查重算（sponsors）和 objects.sync_trials 共用这一段，判申办方国家只有这一条路。
+    names：规范化名 → 名称。问模型只看名字、不给试验点国家（M7-R1），查缓存、写缓存也在 resolve_countries 里。
+    返回 ({规范化名: {country, reason, model, country_method, needs_review}}, {asked, failed, seconds})：
+    - 名字在申办方表里：国家、判定方式、要复核都取表里的结论（有复核结论用复核国家，方式记 reviewed，不再要复核）；
+    - 名字不在申办方表里（普查盘外的新申办方，没有试验统计）：国家取模型答案，方式记 model；判成 CN/HK/MO 的一律要复核，
+      复核前不算中国（M7-R5 口径：表里没有它，读试验接口时国家是空、按非中国算）；别的国家按 needs_review_flag 的名称和类别条款。
+    调用失败的名没有答案，国家记 unknown，不写缓存（下次再问）。"""
+    answers, stats = resolve_countries(engine, names, ask)
+    norms = sorted(names)
+    table: dict[str, object] = {}
+    with engine.connect() as conn:
+        for i in range(0, len(norms), 2000):
+            table.update({r.name_norm: r for r in conn.execute(text(
+                "SELECT name_norm, country, country_method, needs_review, reviewed_country, reviewed_at "
+                "FROM atlas_sponsors WHERE name_norm = ANY(:n)"), {"n": norms[i:i + 2000]})})
+    regex = place_regex(load_places()["places"])
+    classes = lead_classes or {}
+    out = {}
+    for norm in norms:
+        a = answers.get(norm) or {"country": "unknown", "reason": "", "model": ""}
+        row = table.get(norm)
+        if row is not None and row.reviewed_at is not None:
+            country, method, review = row.reviewed_country or row.country, "reviewed", False
+        elif row is not None:
+            country, method, review = row.country, row.country_method, bool(row.needs_review)
+        else:
+            country, method = a["country"], COUNTRY_METHOD
+            review = True if country in CN_CODES else needs_review_flag(
+                country, 0, 0, find_place(names[norm], regex), classes.get(norm))
+        out[norm] = {"country": country, "reason": a["reason"], "model": a["model"], "country_method": method,
+                     "needs_review": review}
+    return out, stats
+
+
 def _write_sponsors(engine, rows: list[dict], pull_id: int):
     """整表一个事务：upsert 每个名（reviewed 三栏不动；有复核结论的 needs_review 一直为假），
     再删掉这次没有的名（有复核结论的留着）。新插入的行 first_pull_id 记这一盘（R11）；已有的行不改它。"""
@@ -473,7 +510,7 @@ def sponsors(census_id: str, engine=None, ask=None, out_dir: Path = Path("/data/
         country = (answers.get(norm) or {}).get("country", "unknown")
         known, site, cn_site = sponsor_stats(e["trials"])
         rows.append({"name_norm": norm, "name": e["name"], "lead_class": e["lead_class"], "country": country,
-                     "country_method": "model", "exempt_place": find_place(e["name"], regex),
+                     "country_method": COUNTRY_METHOD, "exempt_place": find_place(e["name"], regex),
                      "known_trials": known, "site_trials": site, "cn_site_trials": cn_site, "_trials": e["trials"]})
     # M7-R10：判为 unknown、类别不是 INDUSTRY、有中国试验点、没有复核结论的名，带试验点国家再问一次
     with engine.connect() as conn:

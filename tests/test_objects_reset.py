@@ -20,6 +20,7 @@ from core_engine import objects
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V019__objects_claims.sql"
 MIGRATION_V022 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V022__claims_dates_condition.sql"
+MIGRATION_V021 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V021__sponsors.sql"
 
 
 def psql(sql: str) -> None:
@@ -48,6 +49,7 @@ def engine():
         with eng.begin() as conn:
             conn.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
             conn.exec_driver_sql(MIGRATION_V022.read_text(encoding="utf-8"))  # M10：说法表加两栏、kind 加 condition
+            conn.exec_driver_sql(MIGRATION_V021.read_text(encoding="utf-8"))  # M7：申办方表（sync_trials 判国家要读）
         yield eng
     finally:
         eng.dispose()
