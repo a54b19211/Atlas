@@ -1,0 +1,1566 @@
+{
+  "version": "l1.20261202.1",
+  "description": "上市药企名单：人写，不用模型猜",
+  "orgs": [
+    {
+      "name_cn": "江苏恒瑞医药股份有限公司",
+      "name_en": "Jiangsu Hengrui Pharmaceuticals Co.,Ltd.",
+      "aliases": [
+        "恒瑞医药"
+      ],
+      "exchange": "SSE",
+      "code": "600276",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": "gssh0600276",
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）；name_cn＝公告临2024-060 首页，http://static.cninfo.com.cn/finalpage/2024-05-17/1220076199.PDF（已查，11-28）；cninfo_org_id＝巨潮公告查询接口返回（实测，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "连云港市",
+        "kind": "注册地",
+        "doc": "2025年年度报告 第5页"
+      },
+      "china_relation": "cn_company",
+      "uscc": "9132070070404786XB"
+    },
+    {
+      "name_cn": "上海复星医药（集团）股份有限公司",
+      "name_en": "Shanghai Fosun Pharmaceutical（Group）Co., Ltd.",
+      "aliases": [
+        "复星医药"
+      ],
+      "exchange": "SSE",
+      "code": "600196",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "2025年年度报告 第9页"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "百济神州有限公司",
+      "name_en": "BeOne Medicines Ltd.",
+      "aliases": [
+        "百济神州",
+        "BeOne Medicines"
+      ],
+      "exchange": "SSE",
+      "code": "688235",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "北京市",
+        "city": "",
+        "kind": "中国主要营业地点",
+        "doc": "2025年年度报告 第7页"
+      },
+      "china_relation": "dual",
+      "uscc": "无"
+    },
+    {
+      "name_cn": "四川百利天恒药业股份有限公司",
+      "name_en": "SICHUAN BIOKIN PHARMACEUTICAL CO., LTD.",
+      "aliases": [
+        "百利天恒"
+      ],
+      "exchange": "SSE",
+      "code": "688506",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "四川省",
+        "city": "成都市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688506，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "上海君实生物医药科技股份有限公司",
+      "name_en": "Shanghai Junshi Biosciences Co.,Ltd.",
+      "aliases": [
+        "君实生物",
+        "Shanghai Junshi Bioscience Co., Ltd."
+      ],
+      "exchange": "SSE",
+      "code": "688180",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688180，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "荣昌生物制药（烟台）股份有限公司",
+      "name_en": "REMEGEN CO.,LTD.",
+      "aliases": [
+        "荣昌生物",
+        "RemeGen Co., Ltd."
+      ],
+      "exchange": "SSE",
+      "code": "688331",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "山东省",
+        "city": "烟台市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688331，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "诺诚健华医药有限公司",
+      "name_en": "INNOCARE PHARMA LIMITED",
+      "aliases": [
+        "诺诚健华"
+      ],
+      "exchange": "SSE",
+      "code": "688428",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "北京市",
+        "city": "",
+        "kind": "中国主要营业地点",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688428，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "上海艾力斯医药科技股份有限公司",
+      "name_en": "SHANGHAI ALLIST PHARMACEUTICALS CO., LTD",
+      "aliases": [
+        "艾力斯"
+      ],
+      "exchange": "SSE",
+      "code": "688578",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688578，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "迪哲（江苏）医药股份有限公司",
+      "name_en": "DIZAL PHARMACEUTICAL CO., LTD.",
+      "aliases": [
+        "迪哲医药"
+      ],
+      "exchange": "SSE",
+      "code": "688192",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "无锡市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688192，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "苏州泽璟生物制药股份有限公司",
+      "name_en": "Suzhou Zelgen Biopharmaceuticals Co., Ltd.",
+      "aliases": [
+        "泽璟制药",
+        "Suzhou Zelgen Biopharmaceuticals Co.,Ltd"
+      ],
+      "exchange": "SSE",
+      "code": "688266",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "苏州市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688266，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "北京神州细胞生物技术集团股份公司",
+      "name_en": "Sinocelltech Group Limited",
+      "aliases": [
+        "神州细胞"
+      ],
+      "exchange": "SSE",
+      "code": "688520",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "北京市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688520，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "百奥泰生物制药股份有限公司",
+      "name_en": "Bio-Thera Solutions, Ltd.",
+      "aliases": [
+        "百奥泰",
+        "Bio-Thera Solutions"
+      ],
+      "exchange": "SSE",
+      "code": "688177",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "广东省",
+        "city": "广州市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688177，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "深圳微芯生物科技股份有限公司",
+      "name_en": "Shenzhen Chipscreen Biosciences Co., Ltd.",
+      "aliases": [
+        "微芯生物"
+      ],
+      "exchange": "SSE",
+      "code": "688321",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A1 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "广东省",
+        "city": "深圳市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 https://www.sse.com.cn/assortment/stock/list/info/company/index.shtml?COMPANY_CODE=688321，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "迈威（上海）生物科技股份有限公司",
+      "name_en": "MABWELL (SHANGHAI) BIOSCIENCE CO., LTD.",
+      "aliases": [
+        "迈威生物",
+        "Mabwell (Shanghai) Bioscience Co., Ltd."
+      ],
+      "exchange": "SSE",
+      "code": "688062",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688062"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "益方生物科技（上海）股份有限公司",
+      "name_en": "INVENTISBIO CO., LIMITED.",
+      "aliases": [
+        "益方生物",
+        "InventisBio Co., Ltd"
+      ],
+      "exchange": "SSE",
+      "code": "688382",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688382"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "首药控股（北京）股份有限公司",
+      "name_en": "SHOUYAO HOLDINGS CO.,LTD",
+      "aliases": [
+        "首药控股"
+      ],
+      "exchange": "SSE",
+      "code": "688197",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "北京市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688197"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "江苏亚虹医药科技股份有限公司",
+      "name_en": "JIANGSU YAHONG MEDITECH CO., LTD.",
+      "aliases": [
+        "亚虹医药"
+      ],
+      "exchange": "SSE",
+      "code": "688176",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "泰州市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688176"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "前沿生物药业（南京）股份有限公司",
+      "name_en": "Frontier Biotechnologies Inc.",
+      "aliases": [
+        "前沿生物"
+      ],
+      "exchange": "SSE",
+      "code": "688221",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "南京市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688221"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "海创药业股份有限公司",
+      "name_en": "HINOVA PHARMACEUTICALS INC.",
+      "aliases": [
+        "海创药业",
+        "Hinova Pharmaceuticals Inc."
+      ],
+      "exchange": "SSE",
+      "code": "688302",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "四川省",
+        "city": "成都市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688302"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "上海盟科药业股份有限公司",
+      "name_en": "SHANGHAI MICURX PHARMACEUTICAL CO., LTD.",
+      "aliases": [
+        "盟科药业",
+        "无"
+      ],
+      "exchange": "SSE",
+      "code": "688373",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688373"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "三生国健药业（上海）股份有限公司",
+      "name_en": "Sunshine Guojian Pharmaceutical(Shanghai)Co., Ltd.",
+      "aliases": [
+        "三生国健",
+        "Sunshine Guojian Pharmaceutical (Shanghai) Co., Ltd."
+      ],
+      "exchange": "SSE",
+      "code": "688336",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）；name_cn＝公告 2025-021 首页，巨潮公告编号 1223593540（已查，11-28）；同一份公告写“三生国健为三生制药下属控股子公司，三生制药合计控制本公司80.88%的股份”",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688336"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "重庆智翔金泰生物制药股份有限公司",
+      "name_en": "CHONGQING GENRIX BIOPHARMACEUTICAL CO., LTD.",
+      "aliases": [
+        "智翔金泰"
+      ],
+      "exchange": "SSE",
+      "code": "688443",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "重庆市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688443"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "厦门特宝生物工程股份有限公司",
+      "name_en": "Xiamen Amoytop Biotech Co., Ltd.",
+      "aliases": [
+        "特宝生物"
+      ],
+      "exchange": "SSE",
+      "code": "688278",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "福建省",
+        "city": "厦门市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688278"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "上海复旦张江生物医药股份有限公司",
+      "name_en": "Shanghai Fudan-Zhangjiang Bio-Pharmaceutical Co., Ltd.",
+      "aliases": [
+        "复旦张江"
+      ],
+      "exchange": "SSE",
+      "code": "688505",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "上海市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688505"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "博瑞生物医药（苏州）股份有限公司",
+      "name_en": "Brightgene Bio-Medical Technology Co., Ltd.",
+      "aliases": [
+        "博瑞医药",
+        "BrightGene Bio-Medical Technology Co., Ltd."
+      ],
+      "exchange": "SSE",
+      "code": "688166",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "苏州市",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688166"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "百奥赛图（北京）医药科技股份有限公司",
+      "name_en": "BIOCYTOGEN PHARMACEUTICALS (BEIJING) CO., LTD.",
+      "aliases": [
+        "百奥赛图"
+      ],
+      "exchange": "SSE",
+      "code": "688796",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A2 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "北京市",
+        "city": "",
+        "kind": "注册地",
+        "doc": "上交所公司概况页 688796"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "四川科伦药业股份有限公司",
+      "name_en": "SICHUAN KELUN PHARMACEUTICAL CO., LTD.",
+      "aliases": [
+        "科伦药业",
+        "Sichuan Kelun Pharmaceutical Co.,Ltd."
+      ],
+      "exchange": "SZSE",
+      "code": "002422",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "四川省",
+        "city": "成都市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=002422，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "长春高新技术产业（集团）股份有限公司",
+      "name_en": "CHANGCHUN HIGH-TECH INDUSTRY (GROUP) CO., LTD.",
+      "aliases": [
+        "长春高新"
+      ],
+      "exchange": "SZSE",
+      "code": "000661",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [
+        {
+          "name_cn": "长春金赛药业有限责任公司",
+          "name_en": ""
+        },
+        {
+          "name_cn": "上海赛增医疗科技有限公司",
+          "name_en": ""
+        }
+      ],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）；name_cn、subsidiaries＝公告 2025-153 第 1 页，深交所公告编号 1224880017（已查，11-28）：金赛药业是控股子公司，赛增医疗是金赛药业下属全资子公司；两个中文名在 atlas 旧别名表里整名对得上（实测，11-28）；英文名待填",
+      "place_raw": {
+        "province": "吉林省",
+        "city": "长春市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=000661，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "华东医药股份有限公司",
+      "name_en": "HUADONG MEDICINE CO.,LTD",
+      "aliases": [
+        "华东医药"
+      ],
+      "exchange": "SZSE",
+      "code": "000963",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "浙江省",
+        "city": "杭州市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=000963，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "深圳信立泰药业股份有限公司",
+      "name_en": "Shenzhen Salubris Pharmaceuticals Co., Ltd.",
+      "aliases": [
+        "信立泰"
+      ],
+      "exchange": "SZSE",
+      "code": "002294",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "广东省",
+        "city": "深圳市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=002294，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "贝达药业股份有限公司",
+      "name_en": "Betta Pharmaceuticals Co.,Ltd",
+      "aliases": [
+        "贝达药业",
+        "Betta Pharmaceuticals Co., Ltd."
+      ],
+      "exchange": "SZSE",
+      "code": "300558",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "浙江省",
+        "city": "杭州市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=300558，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "海思科医药集团股份有限公司",
+      "name_en": "Haisco Pharmaceutical Group Co.,Ltd",
+      "aliases": [
+        "海思科",
+        "Haisco Pharmaceutical Group Co., Ltd."
+      ],
+      "exchange": "SZSE",
+      "code": "002653",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "西藏自治区",
+        "city": "山南市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=002653，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "石药创新制药股份有限公司",
+      "name_en": "CSPC Innovation Pharmaceutical Co.,Ltd.",
+      "aliases": [
+        "石药创新"
+      ],
+      "exchange": "SZSE",
+      "code": "300765",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "河北省",
+        "city": "石家庄市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=300765，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "成都康弘药业集团股份有限公司",
+      "name_en": "Chengdu Kanghong Pharmaceutical Group Co., Ltd",
+      "aliases": [
+        "康弘药业",
+        "Chengdu Kanghong Pharmaceutical Group Co., Ltd."
+      ],
+      "exchange": "SZSE",
+      "code": "002773",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "四川省",
+        "city": "成都市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=002773，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "江苏恩华药业股份有限公司",
+      "name_en": "Jiangsu Nhwa Pharmaceutical Co.，LTD",
+      "aliases": [
+        "恩华药业",
+        "Jiangsu Nhwa Pharmaceutical Co., Ltd."
+      ],
+      "exchange": "SZSE",
+      "code": "002262",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A3 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）",
+      "place_raw": {
+        "province": "江苏省",
+        "city": "徐州市",
+        "kind": "注册地",
+        "doc": "深交所公司概况页 https://www.szse.cn/certificate/individual/index.html?code=002262，查看日期 2026-11-30"
+      },
+      "china_relation": "cn_company"
+    },
+    {
+      "name_cn": "甘李药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "603087",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "康希诺",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688185",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "必贝特",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688759",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "禾元生物",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688765",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "艾迪药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688488",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "上海谊众",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688091",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "苑东生物",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688513",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "悦康药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688658",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "成都先导",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "688222",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "康辰药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SSE",
+      "code": "603590",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A4 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "舒泰神",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "300204",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "奥赛康",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "002755",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "众生药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "002317",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "丽珠集团",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "000513",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "一品红",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "300723",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "双鹭药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "002038",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "安科生物",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "300009",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "亿帆医药",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "002019",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "翰宇药业",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "SZSE",
+      "code": "300199",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "诺思兰德",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "BSE",
+      "code": "920047",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "A5 exchange、code、识别名、aliases＝巨潮股票清单 http://www.cninfo.com.cn/new/data/szse_stock.json（已查，11-28）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "金斯瑞生物科技",
+      "name_en": "",
+      "aliases": [
+        "GENSCRIPT BIO"
+      ],
+      "exchange": "HKEX",
+      "code": "01548",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "映恩生物",
+      "name_en": "",
+      "aliases": [
+        "DUALITYBIO-B"
+      ],
+      "exchange": "HKEX",
+      "code": "09606",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "维立志博",
+      "name_en": "",
+      "aliases": [
+        "LEADS BIOLABS-B"
+      ],
+      "exchange": "HKEX",
+      "code": "09887",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "劲方医药",
+      "name_en": "",
+      "aliases": [
+        "GENFLEET-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02595",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "荃信生物",
+      "name_en": "",
+      "aliases": [
+        "QYUNS-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02509",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "药捷安康",
+      "name_en": "",
+      "aliases": [
+        "TRANSTHERA-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02617",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "派格生物",
+      "name_en": "",
+      "aliases": [
+        "PEGBIO CO-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02565",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "科济药业",
+      "name_en": "",
+      "aliases": [
+        "CARSGEN-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02171",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "药明巨诺",
+      "name_en": "",
+      "aliases": [
+        "JW THERAP-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02126",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "德琪医药",
+      "name_en": "",
+      "aliases": [
+        "ANTENGENE-B"
+      ],
+      "exchange": "HKEX",
+      "code": "06996",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "乐普生物",
+      "name_en": "",
+      "aliases": [
+        "LEPU BIO"
+      ],
+      "exchange": "HKEX",
+      "code": "02157",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "来凯医药",
+      "name_en": "",
+      "aliases": [
+        "LAEKNA-B"
+      ],
+      "exchange": "HKEX",
+      "code": "02105",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "宜明昂科",
+      "name_en": "",
+      "aliases": [
+        "IMMUNEONCO-B"
+      ],
+      "exchange": "HKEX",
+      "code": "01541",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    },
+    {
+      "name_cn": "联邦制药",
+      "name_en": "",
+      "aliases": [
+        "UNITED LAB"
+      ],
+      "exchange": "HKEX",
+      "code": "03933",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "H3 code、aliases＝披露易股票搜索接口返回（https://www1.hkexnews.hk/search/prefix.do?name=代码&market=SEHK，实测，查看日期 2026-11-30）｜name_cn 暂用识别名，待核"
+    }
+  ],
+  "builtin_categories": {
+    "HKEX": {
+      "00013": "药企",
+      "00241": "健康服务",
+      "00314": "健康服务",
+      "00348": "健康服务",
+      "00455": "药企",
+      "00460": "药企",
+      "00512": "药企",
+      "00557": "器械",
+      "00570": "药企",
+      "00660": "药企",
+      "00690": "药企",
+      "00719": "药企",
+      "00853": "器械",
+      "00858": "药企",
+      "00867": "药企",
+      "00876": "其他",
+      "00911": "健康服务",
+      "00919": "健康服务",
+      "00950": "药企",
+      "00954": "药企",
+      "01011": "药企",
+      "01061": "药企",
+      "01069": "健康服务",
+      "01084": "药企",
+      "01093": "药企",
+      "01099": "医药流通",
+      "01110": "药企",
+      "01177": "药企",
+      "01237": "药企",
+      "01244": "药企",
+      "01246": "健康服务",
+      "01255": "健康服务",
+      "01276": "药企",
+      "01292": "医药流通",
+      "01332": "药企",
+      "01406": "医疗服务",
+      "01419": "医疗服务",
+      "01477": "药企",
+      "01501": "器械",
+      "01513": "药企",
+      "01515": "医疗服务",
+      "01518": "医疗服务",
+      "01526": "医疗服务",
+      "01530": "药企",
+      "01548": "药企",
+      "01612": "器械",
+      "01643": "药企",
+      "01652": "药企",
+      "01672": "药企",
+      "01681": "药企",
+      "01696": "器械",
+      "01715": "健康服务",
+      "01789": "器械",
+      "01801": "药企",
+      "01830": "医疗服务",
+      "01858": "器械",
+      "01873": "研发外包",
+      "01875": "药企",
+      "01877": "药企",
+      "01889": "医疗服务",
+      "01931": "器械",
+      "02005": "药企",
+      "02096": "药企",
+      "02105": "药企",
+      "02126": "药企",
+      "02137": "药企",
+      "02138": "医疗服务",
+      "02142": "药企",
+      "02157": "药企",
+      "02170": "器械",
+      "02171": "药企",
+      "02179": "药企",
+      "02181": "药企",
+      "02186": "药企",
+      "02196": "药企",
+      "02197": "药企",
+      "02211": "健康服务",
+      "02216": "器械",
+      "02225": "器械",
+      "02235": "器械",
+      "02257": "药企",
+      "02268": "研发外包",
+      "02269": "研发外包",
+      "02279": "医疗服务",
+      "02289": "医药流通",
+      "02291": "器械",
+      "02327": "健康服务",
+      "02329": "健康服务",
+      "02348": "药企",
+      "02359": "研发外包",
+      "02367": "其他",
+      "02370": "其他",
+      "02373": "医疗服务",
+      "02389": "健康服务",
+      "02393": "器械",
+      "02396": "药企",
+      "02407": "器械",
+      "02410": "药企",
+      "02415": "健康服务",
+      "02427": "器械",
+      "02480": "药企",
+      "02496": "药企",
+      "02500": "器械",
+      "02506": "健康服务",
+      "02509": "药企",
+      "02511": "药企",
+      "02552": "药企",
+      "02561": "药企",
+      "02563": "药企",
+      "02566": "药企",
+      "02575": "药企",
+      "02576": "其他",
+      "02587": "健康服务",
+      "02591": "药企",
+      "02595": "药企",
+      "02607": "药企",
+      "02609": "医疗服务",
+      "02616": "药企",
+      "02617": "药企",
+      "02627": "药企",
+      "02633": "药企",
+      "02637": "药企",
+      "02652": "药企",
+      "02656": "健康服务",
+      "02659": "药企",
+      "02661": "健康服务",
+      "02666": "其他",
+      "02675": "器械",
+      "02677": "医疗服务",
+      "02877": "药企",
+      "02898": "药企",
+      "03309": "医疗服务",
+      "03320": "医药流通",
+      "03347": "研发外包",
+      "03613": "药企",
+      "03689": "医疗服务",
+      "03692": "药企",
+      "03737": "药企",
+      "03869": "医疗服务",
+      "03880": "药企",
+      "03886": "医疗服务",
+      "03933": "药企",
+      "06078": "医疗服务",
+      "06108": "药企",
+      "06127": "研发外包",
+      "06185": "药企",
+      "06609": "器械",
+      "06618": "健康服务",
+      "06660": "药企",
+      "06667": "其他",
+      "06669": "器械",
+      "06826": "药企",
+      "06833": "药企",
+      "06855": "药企",
+      "06877": "其他",
+      "06887": "药企",
+      "06922": "药企",
+      "06929": "器械",
+      "06938": "药企",
+      "06955": "药企",
+      "06978": "药企",
+      "06990": "药企",
+      "06996": "药企",
+      "08037": "其他",
+      "08049": "药企",
+      "08143": "其他",
+      "08156": "药企",
+      "08189": "药企",
+      "08217": "其他",
+      "08225": "医疗服务",
+      "08247": "其他",
+      "09606": "药企",
+      "09688": "药企",
+      "09885": "医药流通",
+      "09886": "健康服务",
+      "09906": "医疗服务",
+      "09926": "药企",
+      "09939": "药企",
+      "09955": "健康服务",
+      "09966": "药企",
+      "09995": "药企",
+      "09996": "器械",
+      "86618": "重复柜台"
+    },
+    "US": {
+      "PFE": "药企",
+      "MRK": "药企",
+      "LLY": "药企",
+      "ABBV": "药企",
+      "BMY": "药企",
+      "AMGN": "药企",
+      "GILD": "药企",
+      "REGN": "药企",
+      "VRTX": "药企",
+      "BIIB": "药企",
+      "MRNA": "药企",
+      "JNJ": "药企",
+      "AZN": "药企",
+      "NVS": "药企",
+      "GSK": "药企",
+      "SNY": "药企",
+      "NVO": "药企",
+      "TAK": "药企",
+      "BNTX": "药企",
+      "ONC": "药企",
+      "ZLAB": "药企",
+      "LEGN": "药企",
+      "HCM": "药企",
+      "ALNY": "药企",
+      "INCY": "药企",
+      "BMRN": "药企",
+      "NBIX": "药企",
+      "UTHR": "药企",
+      "EXEL": "药企",
+      "JAZZ": "药企",
+      "IONS": "药企",
+      "SRPT": "药企",
+      "INSM": "药企",
+      "ARGX": "药企",
+      "ROIV": "药企"
+    }
+  }
+}

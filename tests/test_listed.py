@@ -1,0 +1,144 @@
+"""M46：名单文件校验、表转换、对普查盘机构的整名匹配、只读接口。不连库（读普查盘那一步换成替身）、不出网。"""
+import copy
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.routers import objects as objects_router
+from core_engine import listed, listed_table
+
+
+def row(**given):
+    base = {"name_cn": "江苏恒瑞医药股份有限公司", "name_en": "Jiangsu Hengrui Pharmaceuticals Co.,Ltd.",
+            "aliases": ["恒瑞医药", "Jiangsu HengRui Medicine Co., Ltd."], "exchange": "SSE", "code": "600276",
+            "category": "药企", "cik": None, "hkex_stock_id": None, "cninfo_org_id": None, "subsidiaries": [],
+            "source": "product_table"}
+    return {**base, **given}
+
+
+def doc(*rows, **extra):
+    return {"version": "l1.20261202.1", "orgs": list(rows), **extra}
+
+
+def bad(data, word):
+    with pytest.raises(listed.ListedInvalid) as caught:
+        listed.validate(data)
+    assert word in str(caught.value)
+
+
+def test_a_good_file_passes_and_a_bad_row_says_which_row_and_why():
+    listed.validate(doc(row(), row(name_cn="江苏恒瑞医药股份有限公司", exchange="HKEX", code="01276", category="药企")))
+    bad(doc(row(), row(name_cn="乙")), "重复")  # 同一个 (exchange, code)
+    bad(doc(row(), row(code="1276", exchange="HKEX")), "位数")  # 港股要五位
+    bad(doc(row(category="糖果")), "category")
+    bad(doc(row(exchange="TSE")), "exchange")
+    bad(doc(row(name_cn="")), "name_cn")
+    bad(doc(row(), row(code="688506")), "同一个 name_cn")
+    bad({"orgs": []}, "version")
+    bad(doc(row(active="no")), "active")
+    broken = row()
+    del broken["hkex_stock_id"]
+    bad(doc(broken), "hkex_stock_id")
+    bad(doc(row(), builtin_categories={"HKEX": {"6618": "器械"}}), "写法")
+    listed.validate(doc(row(), builtin_categories={"HKEX": {"06618": "健康服务", "86618": "重复柜台"}, "US": {"PFE": "药企"}}))
+
+
+def test_m32_columns_and_inactive_rows_are_passed_through_without_checking():
+    listed.validate(doc(row(place_raw={"province": "江苏省"}, dual_hq=True, own_place="x", active=False)))
+
+
+def test_match_is_whole_name_only_and_conflicting_names_are_reported_not_guessed():
+    rows = [row(), row(name_cn="恒瑞港股", exchange="HKEX", code="01276", aliases=[], name_en="X Co", subsidiaries=[
+        {"name_cn": "盛迪", "name_en": "Shengdi Pharma"}])]
+    ids = {"org:registry_name:jiangsu hengrui medicine", "org:registry_name:shengdi", "org:registry_name:other"}
+    sponsors = {"jiangsu hengrui medicine": "Jiangsu HengRui Medicine Co., Ltd.",
+                "jiangsu hengrui pharmaceutical": "Jiangsu Hengrui Pharmaceutical Co., Ltd."}
+    found, conflicts = listed.match(rows, ids, sponsors)
+    assert found[0]["org_object_ids"] == ["org:registry_name:jiangsu hengrui medicine"]
+    assert found[0]["matched_names"] == ["Jiangsu HengRui Medicine Co., Ltd."]  # 第二个写法没写进 aliases：不模糊，不认
+    assert found[1] == {"org_object_ids": [], "matched_names": []} and conflicts == []
+    clash = [row(), row(name_cn="别家", exchange="HKEX", code="00001", aliases=["Jiangsu HengRui Medicine"], name_en="")]
+    found, conflicts = listed.match(clash, ids, sponsors)
+    assert conflicts == [{"name_norm": "jiangsu hengrui medicine", "name_cn": ["别家", "江苏恒瑞医药股份有限公司"]}]
+    assert found[0]["org_object_ids"] == [] and found[0]["matched_names"] == []  # 争的那个名两边都不认
+
+
+def test_the_endpoint_returns_the_file_rows_plus_computed_matches_and_never_writes(tmp_path, monkeypatch):
+    path = tmp_path / "listed.json"
+    path.write_text(json.dumps(doc(row(), row(name_cn="没试验的公司", code="002422", exchange="SZSE", name_en="Nobody Bio",
+                                              aliases=[]),
+                                   builtin_categories={"HKEX": {"00241": "健康服务"}}), ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(listed, "LISTED_FILE", path)
+    monkeypatch.setattr(listed, "read_census", lambda engine: ({"org:registry_name:jiangsu hengrui pharmaceuticals"},
+                                                                {"jiangsu hengrui medicine": "Jiangsu HengRui Medicine Co., Ltd."}))
+    app = FastAPI()
+    app.include_router(objects_router.router)
+    out = TestClient(app).get("/api/objects/listed-pharma", params={}).json() if False else None
+    monkeypatch.setattr("db.session.get_engine", lambda: object())
+    out = TestClient(app).get("/api/objects/listed-pharma").json()
+    assert out["version"] == "l1.20261202.1" and "药企" in out["categories"] and "重复柜台" in out["categories"]
+    first, second = out["orgs"]
+    assert first["org_object_ids"] == ["org:registry_name:jiangsu hengrui pharmaceuticals"]
+    assert first["matched_names"] == ["Jiangsu HengRui Medicine Co., Ltd."] and first["group"] == first["name_cn"]
+    assert second["org_object_ids"] == [] and out["summary"] == {"rows": 2, "matched_rows": 1, "unmatched_rows": 1}
+    assert out["builtin_categories"] == {"HKEX": {"00241": "健康服务"}}
+    path.write_text("{}", encoding="utf-8")
+    assert TestClient(app).get("/api/objects/listed-pharma").status_code == 500
+
+
+TABLE = ["row", "batch", "exchange", "识别名", "code", "name_cn", "name_en", "aliases", "cik", "hkex_stock_id",
+         "cninfo_org_id", "subsidiaries", "sponsor_names", "place_province", "出处", "category"]
+
+
+def table_row(**given):
+    base = dict.fromkeys(TABLE, "")
+    base.update(given)
+    return base
+
+
+def test_table_conversion_follows_the_table_conventions():
+    rows = [table_row(row="1", batch="A1", exchange="SSE", 识别名="恒瑞医药", code="600276", name_cn="江苏恒瑞医药股份有限公司",
+                      name_en="Hengrui", aliases="恒瑞", cik="-", hkex_stock_id="-", cninfo_org_id="gssh0600276",
+                      subsidiaries="盛迪|Suncadia；北京盛迪|", sponsor_names="Jiangsu HengRui Medicine Co., Ltd.[370]；Reistone[14]",
+                      place_province="江苏省", 出处="年报"),
+            table_row(row="2", batch="H3", exchange="HKEX", 识别名="信达生物（H 股）", code="1801", hkex_stock_id="（程序补）"),
+            table_row(row="3", batch="U1", exchange="", 识别名="传奇生物"),
+            table_row(row="4", exchange="HKEX", 识别名="某", code="02228", category="器械", hkex_stock_id="1234"),
+            table_row(row="5", exchange="NASDAQ", 识别名="再鼎", code="zlab", cik="1668"),
+            table_row(row="6", exchange="TSE", 识别名="某", code="1")]
+    orgs, skipped = listed_table.convert(rows)
+    first, hk, bare, us = orgs
+    assert first["aliases"] == ["恒瑞", "恒瑞医药", "Jiangsu HengRui Medicine Co., Ltd.", "Reistone"]
+    assert first["cik"] is None and first["hkex_stock_id"] is None and first["cninfo_org_id"] == "gssh0600276"
+    assert first["subsidiaries"] == [{"name_cn": "盛迪", "name_en": "Suncadia"}, {"name_cn": "北京盛迪", "name_en": ""}]
+    assert first["place_raw"] == {"province": "江苏省", "city": "", "kind": "", "doc": ""} and first["category"] == "药企"
+    assert hk["code"] == "01801" and hk["name_cn"] == "信达生物" and "待核" in hk["source_note"] and hk["hkex_stock_id"] is None
+    assert bare["category"] == "器械" and bare["hkex_stock_id"] == 1234
+    assert us["code"] == "ZLAB" and us["cik"] == "1668"
+    assert [why for _, why in skipped] == ["没有代码", "交易所认不出（TSE）"]
+    listed.validate(doc(*orgs))
+
+
+def test_main_writes_a_valid_file_and_keeps_the_hand_written_builtin_categories(tmp_path):
+    table = tmp_path / "t.tsv"
+    table.write_text("\t".join(TABLE) + "\n" + "\t".join(table_row(row="1", exchange="SSE", code="600276", name_cn="恒瑞")[k]
+                                                           for k in TABLE) + "\n", encoding="utf-8")
+    out = tmp_path / "listed_pharma.json"
+    out.write_text(json.dumps({"builtin_categories": {"HKEX": {"00241": "健康服务"}}}), encoding="utf-8")
+    assert listed_table.main([str(table), "--out", str(out), "--version", "l1.20261202.9"]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["version"] == "l1.20261202.9" and data["builtin_categories"] == {"HKEX": {"00241": "健康服务"}}
+    assert [o["code"] for o in data["orgs"]] == ["600276"]
+
+
+def test_the_checked_in_file_is_valid_and_covers_the_required_codes():
+    data = listed.load()
+    codes = {o["code"] for o in data["orgs"]}
+    assert {"600276", "688506", "688336", "000661", "002422"} <= codes
+    hk = data["builtin_categories"]["HKEX"]
+    assert len(hk) == 183 and hk["86618"] == "重复柜台" and hk["06618"] == "健康服务"
+    assert len(data["builtin_categories"]["US"]) == 35 and set(hk.values()) <= set(listed.CATEGORIES)
+    assert copy.deepcopy(data) == data

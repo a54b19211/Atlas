@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
-from core_engine import applications, objects, programs, regulatory
+from core_engine import applications, listed, objects, programs, regulatory
 
 router = APIRouter(prefix="/api/objects", tags=["objects"])
 
@@ -87,3 +87,12 @@ def org_timeline(object_id: str):
     if not out:
         raise HTTPException(404, "没有这个机构")
     return out
+
+
+@router.get("/listed-pharma")
+def listed_pharma():
+    """M46：上市药企名单（ontology/listed_pharma.json，人写）加算出来的对机构对象；只读。"""
+    try:
+        return listed.listed_pharma()
+    except listed.ListedInvalid as exc:
+        raise HTTPException(500, f"listed_invalid: {exc}")
