@@ -102,7 +102,7 @@ def test_tracks_file_is_valid_and_bad_keys_are_refused(tmp_path):
 @pytest.fixture
 def meng(engine):  # noqa: F811
     with engine.begin() as conn:
-        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V038__measures.sql"):
+        for v in ("V020__census.sql", "V021__sponsors.sql", "V028__sponsors_first_pull.sql", "V038__measures.sql", "V039__regions.sql"):
             conn.exec_driver_sql((VERSIONS / v).read_text(encoding="utf-8"))
         for name, country, cls in (("acme", "CN", "INDUSTRY"), ("univ", "CN", "OTHER"), ("pfizer", "US", "INDUSTRY")):
             conn.execute(text("INSERT INTO atlas_sponsors (name_norm, name, lead_class, country, country_method) VALUES (:n, :n, :c, :k, 'model')"),
