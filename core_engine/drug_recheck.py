@@ -2,7 +2,7 @@
 药对象返工（M52，产品 12-01 补）：老路子建的药重判、不干净的代号对象、已知要合并的对子。默认只读（dry-run），--apply 才写说法。
 
   python -m core_engine.drug_recheck old-route [--apply]    只出现在 trial.studies（老路子）、没出现在任何 trial.test_drugs 里的药对象，
-                                                            用 M10 的规则重判；判不过的写 drug.name_check（is_drug_name=false），不计入"药多少个"
+                                                            用 M10 的规则重判；判不过的写 drug.name_check：M10 什么都不建的标 is_drug_name=false（不计入"药多少个"）；M10 建成别的对象的只记 other_spelling，不标不是药名
   python -m core_engine.drug_recheck dirty-codes            研发代号对象里看着不干净的（逗号、细胞系、佐剂等），只列清单，不写（判法等产品定）
   python -m core_engine.drug_recheck merge-known [--apply]  按 ontology/drug_merges.json 合并（写 drug.identity，anchor 指向主药对象，来路 reviewed）
 不删对象，说法表只追加。批准文号对已上市药（卡 12-01 第 4 件）这里没有做：数据来源和落点还没定，见交付说明。
@@ -52,14 +52,17 @@ def recheck_old_route(engine, apply: bool = False) -> dict:
         if c["object_id"] in ids:
             passed.append(c["object_id"])
             continue
+        # 两种判不过：M10 什么都不建（不是药名）；M10 建的是别的对象（同一个药的另一种写法，如 Acetaminophen tablets）——后一种不是"不是药名"
+        verdict = "not_a_drug_name" if not ids else "other_spelling"
         reason = "M10 规则认为不是药名" if not ids else "M10 规则把它写成别的药对象：" + ", ".join(ids)
-        failed.append({"object_id": c["object_id"], "name": c["name"], "reason": reason, "m10_object_ids": ids})
+        failed.append({"object_id": c["object_id"], "name": c["name"], "verdict": verdict, "reason": reason, "m10_object_ids": ids})
     added = 0
     if apply and failed:
         with engine.begin() as conn:
             for f in failed:
                 added += append_claim(conn, {"subject_id": f["object_id"], "predicate": "drug.name_check", "method": "registry",
-                                             "value": {"is_drug_name": False, "reason": f["reason"], "m10_object_ids": f["m10_object_ids"]},
+                                             "value": {"is_drug_name": f["verdict"] != "not_a_drug_name", "verdict": f["verdict"], "reason": f["reason"],
+                                           "m10_object_ids": f["m10_object_ids"]},
                                              "version_id": None, "quote": f["name"][:300]})
     return {"candidates": len(cands), "pass": len(passed), "fail": len(failed), "not_a_drug_name": sum(1 for f in failed if not f["m10_object_ids"]),
             "rewritten_elsewhere": sum(1 for f in failed if f["m10_object_ids"]), "claims_added": added, "dry_run": not apply,

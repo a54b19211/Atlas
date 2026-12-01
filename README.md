@@ -234,7 +234,7 @@ scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场�
 
 ## 药对象返工（M52）
 
-- `scripts/atlas.sh run core_engine.drug_recheck old-route [--apply]`：只出现在 trial.studies、不在任何试验组药里的药对象，用 M10 规则重判；判不过的写 `drug.name_check`（不计入药数）。默认只读。
+- `scripts/atlas.sh run core_engine.drug_recheck old-route [--apply]`：只出现在 trial.studies、不在任何试验组药里的药对象，用 M10 规则重判；M10 什么都不建的写 `drug.name_check`（不计入药数），建成别的写法的只记 other_spelling。默认只读。
 - `... drug_recheck dirty-codes`：只列研发代号对象里看着不干净的，不写。
 - `... drug_recheck merge-known [--apply]`：按 `ontology/drug_merges.json` 合并药对象（来路 reviewed）；人工复核过的药不会被 `drug_identity resolve` 盖掉。
 - NCI 术语库、ChEMBL 放 `/data/reference/`（`ontology/drug_identity.json` 的 `pubdb.base_dir`），用 `core_engine.public_db import --file` 读本地文件。
