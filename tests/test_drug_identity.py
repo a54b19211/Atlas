@@ -146,3 +146,57 @@ def test_trial_plan_adds_drug_aliases_only_when_the_registry_gives_other_names()
     assert c["value"]["items"] == [{"drug": "drug:dev_code:SHRA1811", "name": "SHR-A1811", "other_names": ["Trastuzumab rezetecan"]}]
     item["facts"]["interventions"][0].pop("otherNames")
     assert not any(x["predicate"] == "trial.drug_aliases" for x in objects.trial_plan(item)["claims"])
+
+
+def test_alias_pair_candidates_are_written_once_as_possibly_same_and_never_over_a_human_decision(ieng):
+    with ieng.begin() as conn:
+        assert di._candidate_pair(conn, "drug:name:newdrugx", "drug:dev_code:HRS7535", "并排写") == 1
+        assert di._candidate_pair(conn, "drug:name:newdrugx", "drug:dev_code:HRS7535", "并排写") == 0  # 重复跑不涨行
+        assert di._candidate_pair(conn, "drug:dev_code:HRS7535", "drug:name:newdrugx", "并排写") == 0  # 反方向也算同一对
+        objects.append_claim(conn, {"subject_id": "drug:dev_code:HRS7535", "predicate": "drug.possibly_same", "method": "reviewed", "version_id": None,
+                                    "quote": "", "value": {"object_id": "drug:name:newdrugx", "status": "确认不同"}})
+        objects.append_claim(conn, {"subject_id": "drug:name:newdrugx", "predicate": "drug.possibly_same", "method": "reviewed", "version_id": None,
+                                    "quote": "", "value": {"object_id": "drug:dev_code:HRS7535", "status": "确认不同"}})  # 人判一次两边都写
+        assert di._candidate_pair(conn, "drug:dev_code:HRS7535", "drug:name:newdrugx", "并排写") == 0  # 人判过的不盖
+    from core_engine import judgments as J
+    assert J.pending(kind="same_drug", engine=ieng)["counts"]["same_drug"] == 0
+
+
+def test_spot_check_samples_each_auto_link_layer_with_a_fixed_seed(ieng, tmp_path):
+    with ieng.begin() as conn:
+        for i, (oid, via, step) in enumerate([("drug:dev_code:SHRA1811", "code", "strong_id"), ("drug:name:trastuzumab", "alias", "alias_exact"),
+                                              ("drug:dev_code:HRS7535", "alias_stripped", "alias_exact")]):
+            objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "method": "public_db", "version_id": None, "quote": "",
+                                        "value": {"anchor": {"type": "skeleton", "node_ids": ["CHEMBL1"]}, "status": "matched", "step": step, "via": via,
+                                                  "reason": "r", "matched_name": "m", "candidates": [], "checks": {}}})
+    out = di.spot_check(ieng, 200, tmp_path / "s.csv")
+    assert {k: v["sampled"] for k, v in out["layers"].items()} == {"hard_id": 1, "exact": 1, "stripped": 1, "merge_rule": 0}
+    assert di.spot_check(ieng, 200, tmp_path / "t.csv")["layers"] == out["layers"] and (tmp_path / "s.csv").read_text(encoding="utf-8-sig") == (tmp_path / "t.csv").read_text(encoding="utf-8-sig")
+
+
+def test_rule_merge_records_who_and_when_and_can_be_unmerged_without_deleting(ieng):
+    from core_engine import drug_recheck as rc, inventory
+
+    with ieng.begin() as conn:
+        objects._upsert_object(conn, {"object_id": "drug:name:acetaminophen tablets", "kind": "drug", "id_scheme": "name", "id_value": "acetaminophen tablets", "name": "Acetaminophen tablets"})
+        objects._upsert_object(conn, {"object_id": "drug:name:acetaminophen", "kind": "drug", "id_scheme": "name", "id_value": "acetaminophen", "name": "Acetaminophen"})
+        objects._upsert_object(conn, {"object_id": "trial:nct:NCT00000002", "kind": "trial", "id_scheme": "nct", "id_value": "NCT00000002", "name": ""})
+        for pred, val in (("trial.studies", [{"object_id": "drug:name:acetaminophen tablets", "name": "Acetaminophen tablets"}]),
+                          ("trial.test_drugs", {"drugs": [{"object_id": "drug:name:acetaminophen", "name": "Acetaminophen"}], "arm_unknown": False})):
+            objects.append_claim(conn, {"subject_id": "trial:nct:NCT00000002", "predicate": pred, "value": val, "method": "registry", "version_id": "v2", "quote": "x"})
+    with pytest.raises(ValueError):
+        rc.merge_by_rule(ieng, CFG, apply=True)  # 不写是谁不许执行
+    dry = rc.merge_by_rule(ieng, CFG)
+    assert dry["merge"] == 1 and dry["claims_added"] == 0
+    assert rc.merge_by_rule(ieng, CFG, apply=True, by="执行人甲")["claims_added"] == 1
+    with ieng.connect() as conn:
+        v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:acetaminophen tablets' AND predicate='drug.identity'")).scalar()
+        assert v["step"] == "merge_rule" and v["by"] == "执行人甲" and v["at"] and v["rule"] == "strip_form_dose_exact"
+    with ieng.begin() as conn:
+        assert inventory._drugs_excluded(conn)["merged"] == 1
+    out = rc.unmerge_rule(ieng, "执行人甲", "规则判错了", apply=True)
+    assert out["rule_merges"] == 1 and out["claims_added"] == 1
+    with ieng.begin() as conn:
+        assert inventory._drugs_excluded(conn)["merged"] == 0  # 药数立刻恢复
+        n = conn.execute(text("SELECT count(*) FROM atlas_claims WHERE subject_id='drug:name:acetaminophen tablets' AND predicate='drug.identity'")).scalar()
+        assert n == 2  # 原来那条还在，只追加

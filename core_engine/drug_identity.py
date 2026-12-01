@@ -190,15 +190,8 @@ def drugs_from_census(conn, ncts: list[str], cfg: dict) -> tuple[list[dict], dic
 # ── 认 ────────────────────────────────────────────────────────────────
 def resolve_many(drugs: list[dict], idx: DrugIndex, cfg: dict) -> dict[str, dict]:
     words = load_drug_words()
-    res = {d["object_id"]: resolve_one(d, d["ctx"], idx, cfg, words) for d in drugs}
-    for oid, r in res.items():  # 别名栏并排的名字：锚点是另一个药对象时，跟着那个药对象的结果走（走一层）
-        a = r["identity"]["anchor"]
-        other = res.get(a.get("object_id")) if a.get("type") == "object" else None
-        if other and other["identity"]["status"] == "matched" and other["identity"]["anchor"].get("type") != "object":
-            r["identity"]["anchor"] = other["identity"]["anchor"]
-            r["identity"]["reason"] += "（跟着并排的那个药对象认到）"
-            r["method"] = other["method"]
-    return res
+    # 别名栏并排写的名字只出候选（12-02），不再"跟着另一个药对象的结果走"
+    return {d["object_id"]: resolve_one(d, d["ctx"], idx, cfg, words) for d in drugs}
 
 
 def summarize(res: dict[str, dict], drugs: list[dict], trials_of: dict, idx: DrugIndex) -> dict:
@@ -220,16 +213,22 @@ def summarize(res: dict[str, dict], drugs: list[dict], trials_of: dict, idx: Dru
                         and not code_of(name_of[oid], words)), reverse=True)[:TOP_UNMATCHED]
     merged = {}
     for oid, r in res.items():
-        m = r["identity"].get("merged")
+        m = r["identity"].get("merge_candidate")
         if m:
             e = merged.setdefault(m["main"], {"rule": m["rule"], "nodes": m["names"], "drugs": set(), "trials": set()})
             e["drugs"].add(name_of[oid])
             e["trials"].update(trials_of.get(oid, []))
     pairs = sorted(({"rule": e["rule"], "nodes": e["nodes"], "drug_names": sorted(e["drugs"])[:3], "trials": len(e["trials"])} for e in merged.values()),
                    key=lambda x: (x["rule"] != "hydrate_or_salt", -x["trials"], x["drug_names"][0].lower()))
-    return {"merged_nodes": {"rxnorm_ingredient": sum(1 for e in merged.values() if e["rule"] == "rxnorm_ingredient"),
-                             "hydrate_or_salt": sum(1 for e in merged.values() if e["rule"] == "hydrate_or_salt")},
-            "merged_hydrate_or_salt_top20": [x for x in pairs if x["rule"] == "hydrate_or_salt"][:TOP_PAIRS],
+    via = Counter(r["identity"].get("via") or "?" for r in res.values() if r["identity"]["status"] == "matched")
+    pair_cands = {tuple(sorted((oid, p))) for oid, r in res.items() for p in r["identity"].get("paired_with", [])}
+    return {"auto_linked": {"hard_id": via["public_id"] + via["code"], "exact": via["alias"], "stripped": via["alias_stripped"]},
+            "candidates": {"skeleton_merge": len(merged), "alias_pair": len(pair_cands)},
+            "to_review_list": {"human": kinds["human"], "rejected_by_check": kinds["rejected_by_check"],
+                               "skeleton_merge_candidate": sum(1 for r in res.values() if r["identity"].get("merge_candidate"))},
+            "merge_candidates": {"rxnorm_ingredient": sum(1 for e in merged.values() if e["rule"] == "rxnorm_ingredient"),
+                                 "hydrate_or_salt": sum(1 for e in merged.values() if e["rule"] == "hydrate_or_salt")},
+            "merge_candidates_hydrate_or_salt_top20": [x for x in pairs if x["rule"] == "hydrate_or_salt"][:TOP_PAIRS],
             "names_total": len(res), "skeleton": kinds["skeleton"], "public_other": kinds["public_other"], "existing": kinds["existing"],
             "new": kinds["new"], "human": kinds["human"], "rejected_by_check": kinds["rejected_by_check"], "by_step": dict(by_step),
             "trials_with_skeleton_drug": len(skel_trials), "skeleton_version": idx.skeleton.get("version"),
@@ -250,7 +249,19 @@ def write_identity(engine, res: dict[str, dict]) -> int:
             i = r["identity"]
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
                                          "version_id": None, "quote": (i.get("matched_name") or i["reason"])[:300]})
+            for other in i.get("paired_with", []):
+                added += _candidate_pair(conn, oid, other, "登记库别名栏里并排写的名字（写法相近，只出候选）")
     return added
+
+
+def _candidate_pair(conn, a: str, b: str, evidence: str) -> int:
+    """两个药对象可能是同一个：记 drug.possibly_same（待人核），进 M60 等人核清单。这一对已经有过任何一条说法（人判过或已在清单里）就不再写。"""
+    for x, y in ((a, b), (b, a)):
+        prev = _latest(conn, x, "drug.possibly_same")
+        if prev and (prev["value"] or {}).get("object_id") == y:
+            return 0
+    return int(append_claim(conn, {"subject_id": a, "predicate": "drug.possibly_same", "method": "registry", "version_id": None, "quote": evidence[:300],
+                                   "value": {"object_id": b, "status": "待人核", "evidence": evidence}}))
 
 
 # ── 复核、清单、换版本 ────────────────────────────────────────────────
@@ -314,6 +325,50 @@ def relink(engine, old: int, new: int) -> dict:
     return {"relinked": found, "not_found": len(lost), "not_found_list": lost[:200]}
 
 
+# ── 抽检（M68）：自动连的每条规则每次抽 200 条给人看，连错不超过 1 条才算过 ─────────────────
+SPOT_N = 200
+
+
+def spot_check(engine, n: int = SPOT_N, out: Path | None = None, seed: int = 20261202) -> dict:
+    """自动连上的认药结果，分层随机抽样（固定种子）：hard_id（编号相同：公开库编号、规范化后的研发代号）、exact（整名全等）、
+    stripped（去剂型词和成盐写法后全等）、merge_rule（老路子药去剂型剂量后同名并）。每层最多抽 n 条，写成 CSV；通过标准：每层连错不超过 1 条。"""
+    import csv
+    import random
+
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '120s'"))
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT DISTINCT ON (c.subject_id) c.subject_id AS object_id, o.name, c.method, c.value FROM atlas_claims c "
+            "JOIN atlas_objects o ON o.object_id = c.subject_id WHERE c.predicate = 'drug.identity' ORDER BY c.subject_id, c.claim_id DESC LIMIT 200000"))]
+    layers: dict[str, list] = {"hard_id": [], "exact": [], "stripped": [], "merge_rule": []}
+    for r in rows:
+        v = r["value"] or {}
+        if v.get("status") != "matched" or r["method"] == "reviewed":
+            continue
+        if v.get("step") == "merge_rule":
+            layers["merge_rule"].append(r)
+        elif v.get("via") in ("public_id", "code"):
+            layers["hard_id"].append(r)
+        elif v.get("via") == "alias":
+            layers["exact"].append(r)
+        elif v.get("via") == "alias_stripped":
+            layers["stripped"].append(r)
+    rng, picked = random.Random(seed), []
+    for name, items in layers.items():
+        for r in sorted(rng.sample(items, min(n, len(items))), key=lambda x: x["object_id"]):
+            a = r["value"].get("anchor") or {}
+            picked.append({"layer": name, "object_id": r["object_id"], "name": r["name"], "matched_name": r["value"].get("matched_name", ""),
+                           "anchor": a.get("object_id") or a.get("code") or a.get("chembl_id") or ",".join(a.get("node_ids", [])[:2]),
+                           "reason": r["value"].get("reason", ""), "correct(是/否)": ""})
+    if out:
+        with Path(out).open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(picked[0]) if picked else ["layer"])
+            w.writeheader()
+            w.writerows(picked)
+    return {"layers": {k: {"total": len(v), "sampled": min(n, len(v))} for k, v in layers.items()}, "pass_rule": "每层连错不超过 1 条",
+            "out": str(out) if out else None}
+
+
 # ── 命令行 ────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m core_engine.drug_identity")
@@ -333,6 +388,9 @@ def main(argv=None) -> int:
     e.add_argument("--tumor", choices=["yes", "no"])
     e.add_argument("--skeleton-version", type=int)
     sub.add_parser("review-list")
+    sp = sub.add_parser("spot-check")
+    sp.add_argument("--n", type=int, default=SPOT_N)
+    sp.add_argument("--out")
     v = sub.add_parser("review")
     v.add_argument("--drug", required=True)
     v.add_argument("--anchor", required=True)
@@ -350,6 +408,8 @@ def main(argv=None) -> int:
             out = build_alias_index(engine)
         elif args.command == "review-list":
             out = review_list(engine)
+        elif args.command == "spot-check":
+            out = spot_check(engine, args.n, Path(args.out) if args.out else None)
         elif args.command == "review":
             out = review(engine, args.drug, args.anchor, args.evidence, args.by)
         elif args.command == "relink":

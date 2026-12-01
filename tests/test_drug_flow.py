@@ -65,14 +65,13 @@ def test_two_names_of_one_nci_concept_get_the_same_anchor():
     assert a == b == {"type": "ncit", "code": "C152237"}
 
 
-def test_alias_column_pairs_between_our_own_objects_pick_the_smallest_id():
+def test_alias_column_pairs_between_our_own_objects_are_candidates_only_never_auto_linked():
     idx = DrugIndex()
     idx.own["xyz 1"] = [("drug:dev_code:XYZ1", "name"), ("drug:name:abc", "alias")]
     obj = {"object_id": "drug:name:zzz", "name": "xyz 1", "id_scheme": "name", "id_value": "xyz 1"}
     r = resolve_one(obj, {"aliases": [], "tumor": None, "text": ""}, idx, CFG)
-    assert r["identity"]["anchor"]["object_id"] == "drug:dev_code:XYZ1" and r["identity"]["step"] == "alias_pair" and r["method"] == "registry"
-    small = resolve_one({**obj, "object_id": "drug:dev_code:AAA"}, {"aliases": [], "tumor": None, "text": ""}, idx, CFG)
-    assert small["identity"]["status"] == "new" and small["identity"]["paired_with"]  # 自己编号最小，自己当锚点
+    assert r["identity"]["status"] == "new" and r["identity"]["anchor"] == {"type": "new"} and r["identity"]["step"] == "alias_pair"
+    assert set(r["identity"]["paired_with"]) == {"drug:dev_code:XYZ1", "drug:name:abc"}  # 只记候选，不再指向编号最小的那个
 
 
 def test_match_check_rejects_a_colliding_code_but_does_not_block_when_the_trial_has_no_disease_code():
@@ -96,13 +95,17 @@ def test_library_side_aliases_are_read_leniently_but_the_query_side_is_not():
     assert code_of("Shr a1811") == "" and code_of("Shr a1811", lenient=True) == "SHRA1811"  # 骨架别名里写的是 Shr a1811
 
 
-def test_a_drug_with_a_chembl_node_and_an_rxnorm_ingredient_node_is_one_drug_but_two_chembl_nodes_stay_ambiguous():
+def test_a_chembl_node_plus_rxnorm_ingredient_nodes_are_only_a_merge_candidate_and_go_to_the_review_list():
     idx = make_index()
     idx.skel_names["paclitaxel"] = {"CHEMBL428647", "RXNORM:56946"}  # 骨架里 Paclitaxel 有两个节点，M51 的同名对没有配 RxNorm
     r = run("Paclitaxel", idx=idx)
-    assert r["identity"]["status"] == "matched" and r["identity"]["anchor"]["node_ids"] == ["CHEMBL428647", "RXNORM:56946"]
+    i = r["identity"]
+    assert i["status"] == "human" and i["anchor"] == {"type": "human"}  # 不自动连
+    assert i["merge_candidate"]["rule"] == "rxnorm_ingredient" and i["merge_candidate"]["nodes"] == ["CHEMBL428647", "RXNORM:56946"]
+    assert {c["why_not_auto"] for c in i["candidates"]} == {"merge_candidate"}
     idx.skel_names["twin2"] = {"CHEMBL1", "CHEMBL2", "RXNORM:9"}
-    assert run("twin2", idx=idx)["identity"]["status"] == "human"
+    t = run("twin2", idx=idx)["identity"]
+    assert t["status"] == "human" and "merge_candidate" not in t and {c["why_not_auto"] for c in t["candidates"]} == {"ambiguous"}
 
 
 def test_dosage_form_words_and_salts_are_stripped_only_when_the_direct_lookup_fails():
@@ -119,20 +122,25 @@ def test_dosage_form_words_and_salts_are_stripped_only_when_the_direct_lookup_fa
     assert drug_flow.strip_forms("Dexmedetomidine hydrochloride Microneedles", CFG, CFG["salt_words"]) == "Dexmedetomidine"
 
 
-def test_two_chembl_nodes_that_differ_only_by_anhydrous_hydrate_or_salt_are_one_drug_and_targets_are_the_union_of_nodes():
+def test_two_chembl_nodes_that_differ_only_by_anhydrous_hydrate_or_salt_are_a_candidate_not_one_drug():
     idx = make_index()
     idx.skel_names["docetaxel"] = {"CHEMBL3545252", "CHEMBL92"}
     idx.skel_name.update({"CHEMBL3545252": "DOCETAXEL", "CHEMBL92": "DOCETAXEL ANHYDROUS"})
-    r = run("Docetaxel", idx=idx)
-    a = r["identity"]["anchor"]
-    assert r["identity"]["status"] == "matched" and a["node_ids"] == ["CHEMBL3545252", "CHEMBL92"] and a["id_value"] == "CHEMBL3545252"  # 挂到不带 anhydrous 的那个，两个节点都带着
-    assert r["identity"]["merged"]["rule"] == "hydrate_or_salt" and r["identity"]["merged"]["names"] == ["DOCETAXEL", "DOCETAXEL ANHYDROUS"]
-    idx.skel_names["cabo"] = {"CHEMBL10", "CHEMBL11"}  # 两个名字不是只差这类词：仍转人工
+    i = run("Docetaxel", idx=idx)["identity"]
+    assert i["status"] == "human" and i["merge_candidate"]["rule"] == "hydrate_or_salt"
+    assert i["merge_candidate"]["main"] == "CHEMBL3545252" and i["merge_candidate"]["names"] == ["DOCETAXEL", "DOCETAXEL ANHYDROUS"]
+    idx.skel_names["cabo"] = {"CHEMBL10", "CHEMBL11"}  # 两个名字不是只差这类词：普通转人工，没有合并候选
     idx.skel_name.update({"CHEMBL10": "CABOZANTINIB", "CHEMBL11": "CABOZANTINIB MALATE X"})
-    assert run("cabo", idx=idx)["identity"]["status"] == "human"
-    idx.skel_names["salty"] = {"CHEMBL20", "CHEMBL21", "CHEMBL22"}  # 三个节点：两个带盐、一个不带 → 并到不带的那个
-    idx.skel_name.update({"CHEMBL20": "IMATINIB", "CHEMBL21": "IMATINIB MESYLATE", "CHEMBL22": "IMATINIB HYDROCHLORIDE"})
-    assert run("salty", idx=idx)["identity"]["anchor"]["node_ids"][0] == "CHEMBL20"
+    c = run("cabo", idx=idx)["identity"]
+    assert c["status"] == "human" and "merge_candidate" not in c
+
+
+def test_salt_stripped_exact_name_is_the_second_automatic_rule_and_records_how_it_matched():
+    idx = make_index()
+    idx.skel_names["imatinib"] = {"CHEMBL941"}
+    r = run("Imatinib Mesylate", idx=idx)["identity"]
+    assert r["status"] == "matched" and r["via"] == "alias_stripped" and r["salt"] == ["mesylate"]  # 去掉成盐写法后与别名全等：自动连，来路记 alias_stripped
+    assert run("Trastuzumab", idx=make_index())["identity"]["via"] == "alias"
 
 
 def test_dosage_form_is_recorded_on_the_identity_and_never_changes_the_name_or_the_molecule():

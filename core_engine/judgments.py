@@ -16,8 +16,8 @@ from sqlalchemy import text
 from core_engine import companies as co  # M66：公司对象、同一家/不是/子公司的判断、公司候选的读法
 
 SQL_TIMEOUT = "30s"
-KIND_COUNTRY, KIND_SAME_DRUG, KIND_SAME_COMPANY = "country", "same_drug", co.KIND_SAME_COMPANY
-PENDING_KINDS = ("country", "same_drug", "not_drug_name", "same_company")
+KIND_COUNTRY, KIND_SAME_DRUG, KIND_SAME_COMPANY, KIND_LINK_DRUG = "country", "same_drug", co.KIND_SAME_COMPANY, "link_drug"
+PENDING_KINDS = ("country", "same_drug", "not_drug_name", "same_company", "drug_link")
 PENDING_STATUS = "待人核"
 COUNTRY_ZH = {"CN": "中国", "HK": "中国香港", "MO": "中国澳门", "TW": "中国台湾", "US": "美国", "unknown": "国别不明", "JP": "日本", "KR": "韩国", "GB": "英国", "DE": "德国"}
 CONFIRMED_SAME, CONFIRMED_DIFFERENT, REVOKED_STATUS = "已确认同一个", "确认不同", "已撤销"
@@ -258,6 +258,39 @@ def judge_same_drug(conn, *, drug_a: str, drug_b: str, verdict: str, keep: str |
                          "trials": drug_trials(conn, [judged]).get(judged, [])[:500] if verdict == "same" else []}}
 
 
+# ── 认药：人定一个转人工/被驳回/骨架节点候选的药认到哪里 ────────────────────
+def judge_link_drug(conn, *, drug: str, anchor: str, note: str, by: str, expect_claim_id: int | None = None, **_) -> dict:
+    """anchor 写法同 drug_identity review：skeleton:节点编号 / ncit:编号 / chembl:编号 / object:对象编号 / new（认成新药）。
+    写 drug.identity（来路 reviewed，step=review，带 judgment_id），留痕 human.judgment；撤销时把原来那条原样再追加一遍。"""
+    from core_engine.drug_identity import parse_anchor
+
+    note = _need_note(note, by)
+    obj = _object(conn, drug, "drug")
+    try:
+        parsed = parse_anchor(anchor)
+    except ValueError as exc:
+        raise JudgmentError("bad_anchor", str(exc)) from None
+    if parsed.get("type") == "object":
+        if parsed["object_id"] == drug:
+            raise JudgmentError("self", "不能认到自己")
+        _object(conn, parsed["object_id"], "drug")
+    prev = _latest(conn, drug, "drug.identity")
+    if expect_claim_id is not None and (prev["claim_id"] if prev else None) != expect_claim_id:
+        raise JudgmentError("changed", "这个药刚被别人改过，请刷新再看")
+    if prev and prev["method"] == "reviewed" and (prev["value"] or {}).get("step") == "review":
+        raise JudgmentError("already", "这个药已经有人判过了；要改先撤销")
+    trials = drug_trials(conn, [drug]).get(drug, [])
+    jv = {"kind": KIND_LINK_DRUG, "action": "confirm", "by": by, "at": _now(), "note": note, "object": drug, "other": None,
+          "target": {"anchor": anchor}, "restore": [{"subject": drug, "predicate": "drug.identity", "value": (prev or {}).get("value"),
+                                                    "method": (prev or {}).get("method") or "registry"}],
+          "effects": {"trials": len(trials)}}
+    jid = _insert(conn, drug, "human.judgment", jv, note)
+    ident = {"anchor": parsed, "status": "new" if parsed["type"] == "new" else "matched", "step": "review", "reason": f"人工复核（{by}）：{note}",
+             "matched_name": obj["name"], "candidates": [], "checks": {"tumor_class": "na", "form": "na"}, "judgment_id": jid, "by": by, "at": jv["at"]}
+    _insert(conn, drug, "drug.identity", ident, note)
+    return {"judgment_id": jid, "affected": {"trials_n": len(trials), "scope": "drug", "object_id": drug, "trials": trials[:500]}}
+
+
 # ── 撤销 ──────────────────────────────────────────────────────────────
 def _effect_is_latest(conn, j: dict, jid: int) -> bool:
     """这条判断的效力说法现在还是各自谓词上最新一条（没被后来的判断盖掉），才许撤。"""
@@ -266,6 +299,8 @@ def _effect_is_latest(conn, j: dict, jid: int) -> bool:
     checks = []
     if j["kind"] == KIND_COUNTRY:
         checks.append((j["object"], "org.country"))
+    elif j["kind"] == KIND_LINK_DRUG:
+        checks.append((j["object"], "drug.identity"))
     else:
         if j["action"] == "confirm":
             checks.append((j["object"], "drug.identity"))
@@ -318,7 +353,7 @@ def revoke(conn, *, judgment_id: int, note: str, by: str, **_) -> dict:
             _insert(conn, r["subject"], r["predicate"], {**v, "restored_by": rid}, note, method=r["method"])
             restored.append({"predicate": r["predicate"], "subject": r["subject"]})
     out = {"judgment_id": rid, "revokes": judgment_id, "restored": restored,
-           "affected": {"scope": "drug" if j["kind"] == KIND_SAME_DRUG else "org", "object_id": j["object"],
+           "affected": {"scope": "drug" if j["kind"] in (KIND_SAME_DRUG, KIND_LINK_DRUG) else "org", "object_id": j["object"],
                         "trials_n": (j.get("effects") or {}).get("trials", 0), "trials": []}}
     if before_n is not None:
         out.update(drug_count_before=before_n, drug_count_after=drug_count(conn))
@@ -347,7 +382,8 @@ def _blank(predicate: str, subject: str, j: dict) -> dict:
 
 
 # 判断种类表：M66 的公司判断（同一家/不是/子公司）在这里加一项，写入、撤销、留痕、清单的外壳不变。
-JUDGMENT_KINDS = {KIND_COUNTRY: judge_country, KIND_SAME_DRUG: judge_same_drug, KIND_SAME_COMPANY: co.judge_same_company}
+JUDGMENT_KINDS = {KIND_COUNTRY: judge_country, KIND_SAME_DRUG: judge_same_drug, KIND_SAME_COMPANY: co.judge_same_company,
+                  KIND_LINK_DRUG: judge_link_drug}
 
 
 def apply(kind: str, engine=None, **kw) -> dict:
@@ -398,15 +434,21 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             "WHERE n.value->>'verdict' = 'unsure' AND NOT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (subject_id) method FROM atlas_claims "
             "WHERE predicate = 'drug.identity' AND subject_id = n.subject_id ORDER BY subject_id, claim_id DESC) i WHERE i.method = 'reviewed') "
             "ORDER BY n.subject_id")).mappings()]
+        links = [dict(r) for r in conn.execute(text(
+            "SELECT i.subject_id, i.value->>'status' AS status, i.value->>'reason' AS reason, o.name, i.value->'candidates' AS cands, "
+            "(i.value ? 'merge_candidate') AS merge_cand FROM (SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims "
+            "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i JOIN atlas_objects o ON o.object_id = i.subject_id "
+            "WHERE i.value->>'status' IN ('human', 'rejected_by_check') AND i.method <> 'reviewed' ORDER BY i.subject_id")).mappings()]
         names = {r[0]: r[1] for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"),
                                                   {"o": sorted({x for p in pairs for x in p})})}
         ot = org_trials(conn, [f"org:registry_name:{o['name_norm']}" for o in orgs]) if kind in (None, "country") else {}
-        dids = sorted({x for p in pairs for x in p} | {u["subject_id"] for u in unsure})
+        dids = sorted({x for p in pairs for x in p} | {u["subject_id"] for u in unsure} | {x["subject_id"] for x in links})
         dt = drug_trials(conn, dids) if kind != "country" else {}
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
         companies = co.pending_rows(conn)  # 每一对最新一条、同药桥最前（M66）
-    counts = {"country": len(orgs), "same_drug": len(pairs), "not_drug_name": len(unsure), "same_company": companies["count"]}
+    counts = {"country": len(orgs), "same_drug": len(pairs), "not_drug_name": len(unsure), "same_company": companies["count"],
+              "drug_link": len(links)}
     counts["total"] = sum(counts.values())
 
     def row(k, oid, name, other, other_name, reason, ncts):
@@ -426,6 +468,12 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "not_drug_name"):
         for u in unsure:
             rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, u["reason"] or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
+    if kind in (None, "drug_link"):
+        for x in links:
+            why = ("检查没过，驳回自动认：" if x["status"] == "rejected_by_check" else "转人工：") + (x["reason"] or "")
+            if x["merge_cand"]:
+                why = "底图上几个节点可能是同一个药，只出候选：" + (x["reason"] or "")
+            rows.append(row("drug_link", x["subject_id"], x["name"], None, None, why[:300], dt.get(x["subject_id"], [])))
     if kind in (None, "same_company"):
         rows += companies["rows"]
     rows.sort(key=lambda r: (-r["trials"], r["object"]["name"] or "", r["object"]["id"]))

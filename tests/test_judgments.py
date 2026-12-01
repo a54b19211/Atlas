@@ -146,7 +146,7 @@ def test_different_drops_the_pair_from_pending_and_never_changes_count(world):
 def test_pending_counts_equal_the_three_kinds_and_rows_sorted_by_trials(world):
     eng, org = world
     p = J.pending(engine=eng)
-    assert p["counts"] == {"country": 1, "same_drug": 1, "not_drug_name": 1, "same_company": 0, "total": 3}
+    assert p["counts"] == {"country": 1, "same_drug": 1, "not_drug_name": 1, "same_company": 0, "drug_link": 0, "total": 3}
     assert [r["kind"] for r in p["rows"]][0] in ("country", "same_drug")  # 各 2、3 个试验里有试验的在前，没试验的"不是药名"在后
     assert p["rows"][-1]["kind"] == "not_drug_name" and p["rows"][-1]["trials"] == 0
     country = [r for r in p["rows"] if r["kind"] == "country"][0]
@@ -257,3 +257,27 @@ def test_merging_a_member_moves_its_main_object_so_the_chain_is_not_cut(companie
     with pytest.raises((J.JudgmentError, co.CompanyError)) as e:  # 已在同一个主对象下，再并就拒
         J.apply("same_company", engine=eng, org_a=EN, org_b=GRP, verdict="same", keep=GRP, note="again", by="专家")
     assert e.value.code == "already"
+
+
+def test_drugs_the_flow_sent_to_a_person_are_in_the_pending_list_and_a_person_can_link_and_revoke(world):
+    """M52 认药转人工的、检查驳回的、骨架几个节点候选的，都进 drug_link 清单；人定认到哪里，撤销回到清单。"""
+    eng, _ = world
+    with eng.begin() as c:
+        claim(c, "drug:dev_code:C", "drug.identity", {"anchor": {"type": "human"}, "status": "human", "step": "alias_exact", "reason": "底图上几个节点可能是同一个药",
+                                                      "candidates": [], "checks": {}, "merge_candidate": {"rule": "hydrate_or_salt"}})
+        claim(c, "drug:dev_code:B", "drug.identity", {"anchor": {"type": "new"}, "status": "rejected_by_check", "step": "check", "reason": "病种大类不符",
+                                                      "candidates": [], "checks": {}})
+    p = J.pending(kind="drug_link", engine=eng)
+    assert p["counts"]["drug_link"] == 2 and {r["object"]["id"] for r in p["rows"]} == {"drug:dev_code:B", "drug:dev_code:C"}
+    out = J.apply("link_drug", engine=eng, drug="drug:dev_code:C", anchor="skeleton:CHEMBL1", note="名字和靶点对得上", by="张三")
+    assert out["ok"] and J.pending(kind="drug_link", engine=eng)["counts"]["drug_link"] == 1
+    v, m = effective(eng, "drug:dev_code:C", "drug.identity")
+    assert m == "reviewed" and v["status"] == "matched" and v["by"] == "张三" and v["judgment_id"] == out["judgment_id"]
+    with pytest.raises(J.JudgmentError) as e:
+        J.apply("link_drug", engine=eng, drug="drug:dev_code:C", anchor="new", note="再改", by="李四")
+    assert e.value.code == "already"
+    J.do_revoke(engine=eng, judgment_id=out["judgment_id"], note="点错了", by="李四")
+    assert J.pending(kind="drug_link", engine=eng)["counts"]["drug_link"] == 2  # 回到清单
+    with pytest.raises(J.JudgmentError) as e:
+        J.apply("link_drug", engine=eng, drug="drug:dev_code:C", anchor="bogus", note="x", by="张三")
+    assert e.value.code == "bad_anchor"

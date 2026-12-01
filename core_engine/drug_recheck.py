@@ -10,6 +10,7 @@
   tidy-names [--apply]     研发代号对象的名字去掉剂型、剂量、方案后缀（对象编号不动）。--apply 会改 atlas_objects.name（旧值在输出里留底）——这是唯一改旧行的一步
   possible-same [--apply]  按 ontology/drug_merges.json 的 possibly_same 记"可能是同一个，待人核"（drug.possibly_same），不合并
   fix-extraction [--apply] 代号抽取修正后旧对象指向新对象（CP945→CP945598，注明抽取修正）
+  unmerge-rule --by --note [--object] [--apply]  撤销按规则并（整批或单个），追加不删
   name-aliases [--apply]   BAY948862、ONT380：名字不动，括号里的叫法记成一条别名 drug.alias
   dirty-codes              只列研发代号对象里看着不干净的
 不删对象。批准文号见 core_engine/drug_approval.py。
@@ -96,16 +97,26 @@ def plan_merge_rule(conn, cfg: dict) -> dict:
     return {"candidates": len(cands), "pass": pass_, "merge": merge, "not_merged": keep}
 
 
-def merge_by_rule(engine, cfg: dict, apply: bool = False) -> dict:
+def _today() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def merge_by_rule(engine, cfg: dict, apply: bool = False, by: str = "") -> dict:
+    """按规则并（第一条死规则）。--apply 要写清谁（--by）；说法里记 by、at、规则名和批次，撤销用 unmerge-rule（见下）。"""
+    if apply and not by.strip():
+        raise ValueError("--apply 要带 --by（谁执行的）")
     with engine.begin() as conn:
         plan = plan_merge_rule(conn, cfg)
-    added = 0
+    added, at = 0, _today()
     if apply and plan["merge"]:
         with engine.begin() as conn:
             for m in plan["merge"]:
                 ident = {"anchor": {"type": "object", "object_id": m["into"]}, "status": "matched", "step": "merge_rule",
                          "reason": "按规则并：去掉剂型和剂量后名字和 M10 建的对象完全相同", "matched_name": m["into_name"], "candidates": [],
-                         "checks": {"tumor_class": "na", "form": "na"}}
+                         "checks": {"tumor_class": "na", "form": "na"}, "rule": "strip_form_dose_exact", "by": by.strip(), "at": at,
+                         "batch": at[:10]}
                 added += append_claim(conn, {"subject_id": m["object_id"], "predicate": "drug.identity", "value": ident, "method": "registry",
                                              "version_id": None, "quote": m["name"][:300]})
     return {"candidates": plan["candidates"], "pass": plan["pass"], "merge": len(plan["merge"]), "not_merged": len(plan["not_merged"]),
@@ -223,6 +234,27 @@ def tidy_names(engine, apply: bool = False) -> dict:
     return {"changed": len(changes), "list": changes, "dry_run": not apply}
 
 
+def unmerge_rule(engine, by: str, note: str, object_id: str | None = None, apply: bool = False) -> dict:
+    """撤销按规则并：对象最新一条 drug.identity 是 step=merge_rule 的，追加一条"回到新药"（step=unmerge，来路 reviewed，记谁、哪天、备注、撤的是哪条）。
+    不指定对象就是全部按规则并的（整批撤）。原来那条不改不删，读侧最新一条算数，药数立刻恢复。"""
+    if not by.strip() or not note.strip():
+        raise ValueError("撤销要写 --by 和 --note")
+    with engine.begin() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT i.subject_id, i.claim_id, i.value FROM (SELECT DISTINCT ON (subject_id) subject_id, claim_id, value FROM atlas_claims "
+            "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i WHERE i.value->>'step' = 'merge_rule' "
+            "AND (CAST(:o AS text) IS NULL OR i.subject_id = :o) ORDER BY i.subject_id LIMIT 100000"), {"o": object_id})]
+        added = 0
+        if apply:
+            for r in rows:
+                ident = {"anchor": {"type": "new"}, "status": "new", "step": "unmerge", "reason": f"撤销按规则并（{by.strip()}）：{note.strip()}",
+                         "matched_name": "", "candidates": [], "checks": {"tumor_class": "na", "form": "na"}, "by": by.strip(), "at": _today(),
+                         "undone_claim_id": r["claim_id"]}
+                added += append_claim(conn, {"subject_id": r["subject_id"], "predicate": "drug.identity", "value": ident, "method": "reviewed",
+                                             "version_id": None, "quote": note.strip()[:300]})
+    return {"rule_merges": len(rows), "claims_added": added, "dry_run": not apply, "objects": [r["subject_id"] for r in rows[:50]]}
+
+
 def possible_same(engine, apply: bool = False) -> dict:
     spec = json.loads(MERGES_FILE.read_text(encoding="utf-8")).get("possibly_same", [])
     out = []
@@ -284,7 +316,15 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m core_engine.drug_recheck")
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("merge-rule", "tidy-names", "possible-same", "fix-extraction", "name-aliases"):
-        sub.add_parser(name).add_argument("--apply", action="store_true")
+        q = sub.add_parser(name)
+        q.add_argument("--apply", action="store_true")
+        if name == "merge-rule":
+            q.add_argument("--by", default="")
+    u = sub.add_parser("unmerge-rule")
+    u.add_argument("--by", required=True)
+    u.add_argument("--note", required=True)
+    u.add_argument("--object")
+    u.add_argument("--apply", action="store_true")
     j = sub.add_parser("name-judge")
     j.add_argument("--run", action="store_true")
     j.add_argument("--limit", type=int)
@@ -300,7 +340,9 @@ def main(argv=None) -> int:
         if args.command == "merge-rule":
             from core_engine.drug_identity import load_config
 
-            out = merge_by_rule(engine, load_config(), args.apply)
+            out = merge_by_rule(engine, load_config(), args.apply, args.by)
+        elif args.command == "unmerge-rule":
+            out = unmerge_rule(engine, args.by, args.note, args.object, args.apply)
         elif args.command == "name-judge":
             out = name_judge(engine, args.run, args.limit)
         elif args.command == "sample":

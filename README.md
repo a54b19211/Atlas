@@ -241,3 +241,10 @@ scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场�
 - "药多少个"数去重后的：不是药名的不数；并到别的药对象上的不数；几个对象挂到底图上同一个药的只数一个（单独一个对象挂上去的照数）。在 `/api/inventory/counts` 里，`drugs_detail` 有各项。
 - `... drug_recheck fix-extraction [--apply]`（旧代号对象指向抽取修正后的新对象）、`name-aliases [--apply]`（括号里的叫法记成别名，名字不动）。
 - NCI 术语库、ChEMBL 放 `/data/reference/`（`ontology/drug_identity.json` 的 `pubdb.base_dir`），用 `core_engine.public_db import --file` 读本地文件。
+
+## 认药的自动和候选（M52，按 M68 总规矩，12-02）
+
+- 自动连只有三类：硬编号（公开库编号、规范化后的研发代号）、整名全等、去剂型词和成盐写法后全等（成盐词表固定在 `ontology/drug_identity.json` 的 `salt_words`，剂型词同文件）；老路子药去剂型剂量后同名并（`drug_recheck merge-rule --apply --by 谁`，说法里记 by、at、规则名、批次；`unmerge-rule --by --note [--object]` 撤销，追加不删）。
+- 只出候选、不自动连：底图几个节点可能是同一个药（hydrate_or_salt、rxnorm_ingredient，转人工并带候选）、登记库别名栏并排写的名字（写 `drug.possibly_same` 待人核）。
+- 转人工、检查驳回、节点候选都进 M60 等人核清单（`/api/judgments/pending?kind=drug_link`）；人在 `POST /api/judgments/link-drug` 定认到哪里，可撤销。
+- `core_engine.drug_identity spot-check [--n 200] [--out 文件.csv]`：硬编号、整名全等、去盐、规则并四层各抽 200 条给人看，每层连错不超过 1 条才算过。

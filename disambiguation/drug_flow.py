@@ -227,7 +227,7 @@ def check_hit(idx: DrugIndex, hit: dict, ctx: dict, cfg: dict) -> tuple[bool, di
 
 
 def _merge_same_drug(allhits: list[dict], keys: set[str], idx: DrugIndex, cfg: dict) -> tuple[set[str], dict | None]:
-    """骨架里同一个药的几个节点算一个药（产品 11-30 夜裁定第 1、3 条），来路记在 identity.merged 里：
+    """骨架里同一个药的几个节点是不是同一个药（产品 11-30 夜裁定第 1、3 条；12-02 起只出候选，不自动并，结果记在 identity.merge_candidate 里）：
     1. rxnorm_ingredient：恰好一个 ChEMBL 节点加若干个同名 RxNorm 成分节点，挂到 ChEMBL 那个节点上（Paclitaxel 的 CHEMBL428647 和 RXNORM:56946）。
     2. hydrate_or_salt：两个以上 ChEMBL 节点，名字去掉 anhydrous、hydrate 这类词和盐的后缀后相同，并且恰好一个节点的名字本来就不带这些词：
        挂到不带这些词的那个节点上，靶点取各节点的合集（node_ids 里都带着）。其余情形（有两个以上 ChEMBL 节点又不是这种）仍转人工。"""
@@ -248,13 +248,9 @@ def _merge_same_drug(allhits: list[dict], keys: set[str], idx: DrugIndex, cfg: d
         if len({b for b, _ in base.values()}) != 1 or len(plain) != 1:
             return keys, None
         main, rule = plain[0], "hydrate_or_salt"
-    main_a = dict(anchors[main])
-    main_a["node_ids"] = list(dict.fromkeys(main_a["node_ids"] + [n for k, a in anchors.items() if k != main for n in a["node_ids"]]))
-    for h in allhits:
-        if h["key"] in anchors:
-            h["key"], h["anchor"] = main, main_a
-    return {main}, {"rule": rule, "main": main_a["node_ids"][0], "nodes": main_a["node_ids"],
-                    "names": [idx.skel_name.get(n) or n for n in main_a["node_ids"]]}
+    nodes = list(dict.fromkeys(anchors[main]["node_ids"] + [n for k, a in anchors.items() if k != main for n in a["node_ids"]]))
+    # 只出候选（产品 12-02 按 M68 总规矩裁定）：规则提的"这几个节点是同一个药"不自动连；调用方转人工、进等人核清单
+    return keys, {"rule": rule, "main": nodes[0], "nodes": nodes, "names": [idx.skel_name.get(n) or n for n in nodes]}
 
 
 # ── 一个名字走完 ──────────────────────────────────────────────────────
@@ -302,7 +298,7 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     for ns in NS_ORDER:                                          # "已核实才自动认"的门：库里的命中都是已核实的
         keys = {h["key"] for h in allhits if h["ns"] == ns and h["verified"]}
         if ns == "skeleton" and len(keys) > 1:
-            keys, merge_info = _merge_same_drug(allhits, keys, idx, cfg)
+            _, merge_info = _merge_same_drug(allhits, keys, idx, cfg)
         if len(keys) > 1 and chosen is None:
             ambiguous = (ns, sorted(keys))
             break
@@ -316,9 +312,14 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     pairs = sorted({h["anchor"]["object_id"] for h in allhits if h["ns"] == "object"})
 
     if ambiguous:
+        candidate = ambiguous[0] == "skeleton" and merge_info is not None
         for key in ambiguous[1]:
-            candidates.append({"kind": ambiguous[0], "ref": key, "name": "", "why_not_auto": "ambiguous"})
-        ident = _identity("human", {"type": "human"}, "alias_exact", f"同一个库（{ambiguous[0]}）里对上不止一个药，转人工", norms[0] if norms else "", candidates)
+            candidates.append({"kind": ambiguous[0], "ref": key, "name": "", "why_not_auto": "merge_candidate" if candidate else "ambiguous"})
+        reason = (f"底图上几个节点可能是同一个药（{merge_info['rule']}），只出候选，转人工" if candidate
+                  else f"同一个库（{ambiguous[0]}）里对上不止一个药，转人工")
+        ident = _identity("human", {"type": "human"}, "alias_exact", reason, norms[0] if norms else "", candidates)
+        if candidate:
+            ident["merge_candidate"] = merge_info
         return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
 
     if chosen:
@@ -336,23 +337,16 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
         ident = _identity("matched", chosen["anchor"], step, f"{chosen['via']} 命中 {chosen['name']}" + ("（去掉了剂型词或盐的后缀词）" if stripped else ""), chosen["name"], candidates, checks)
         if also:
             ident["also"] = sorted(set(also))
-        if merge_info and chosen["ns"] == "skeleton":
-            ident["merged"] = merge_info  # 骨架里同一个药的几个节点并成一个：来路记清
+        ident["via"] = chosen["via"]  # 怎么对上的：public_id、code（硬编号）、alias（整名全等）、alias_stripped（去剂型词和成盐写法后全等）；抽检按它分层
         if stripped:
             ident["dosage_form"], ident["salt"] = stripped_info["dosage_form"], stripped_info["salt"]  # 另记剂型；对象上的原名不改
         status = STATUS_AUTO_MATCHED
         return _out(ident, "public_db", status, chosen["anchor"].get("key", ""), 0.99 if step == "strong_id" else 0.95, log,
                     step_name="step1_strong_id" if step == "strong_id" else "step2_exact_alias")
 
-    if pairs:                                                    # 登记库别名栏并排写的名字：取编号最小的当锚点
-        group = sorted({oid, *pairs})
-        canon = group[0]
-        if canon != oid:
-            ident = _identity("matched", {"type": "object", "object_id": canon, "key": "object:" + canon}, "alias_pair",
-                              "登记库别名栏里并排写的名字", norms[0] if norms else "", candidates, {"tumor_class": "na", "form": "na"})
-            return _out(ident, "registry", STATUS_AUTO_MATCHED, "object:" + canon, 0.9, log, step_name="step2_exact_alias")
-        ident = _identity("new", {"type": "new"}, "alias_pair", "和别的药对象并排写在别名栏里，这个编号最小，当锚点", "", candidates)
-        ident["paired_with"] = [p for p in group if p != oid]
+    if pairs:                                                    # 登记库别名栏并排写的名字：写法相近，只出候选（drug.possibly_same 待人核），不自动连
+        ident = _identity("new", {"type": "new"}, "alias_pair", "和别的药对象并排写在登记库别名栏里，可能是同一个药，只出候选", "", candidates)
+        ident["paired_with"] = [p for p in sorted({oid, *pairs}) if p != oid]
         return _out(ident, "registry", STATUS_NEW_ENTITY, "", 0.0, log)
 
     ident = _identity("new", {"type": "new"}, "none", "没有对上骨架、公开库或已有的药，新建骨架外的药", "", candidates)
