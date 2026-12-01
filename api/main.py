@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from api.routers import documents, extraction, review, weknora, agent, pull, objects, census, due, inventory, tracks, global_trials, graph, regions, object_page, judgments
+from api.routers import documents, extraction, review, weknora, agent, pull, objects, census, due, inventory, tracks, global_trials, graph, regions, object_page, judgments, judgment_review
 from core_engine.exception_logger import ExceptionLogger
 
 app = FastAPI(
@@ -45,6 +45,8 @@ app.include_router(graph.router)
 app.include_router(regions.router)
 app.include_router(object_page.router)
 app.include_router(judgments.router)
+app.include_router(judgment_review.subs)
+app.include_router(judgment_review.labels)
 
 
 # ── 统一错误处理 ────────────────────────────────────────────────────────

@@ -40,6 +40,8 @@ def _now() -> str:
 
 def _insert(conn, subject: str, predicate: str, value: dict, quote: str = "", method: str = "reviewed") -> int:
     """直接追加一条说法并回编号。判断一律写，不走"和最新一条一样就不写"的去重（判断本身要留痕）。"""
+    if predicate == "human.judgment" and co.JUDGMENT_EXTRA.get():  # 学生提交、老师通过：留痕里多记 submitted_by、submission_id
+        value = {**value, **co.JUDGMENT_EXTRA.get()}
     return conn.execute(text(
         "INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id, quote) "
         "VALUES (:s, :p, CAST(:v AS jsonb), :m, NULL, :q) RETURNING claim_id"),

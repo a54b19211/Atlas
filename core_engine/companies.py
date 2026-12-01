@@ -15,6 +15,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,6 +30,7 @@ PENDING = "待人核"
 CONFIRMED_SAME, CONFIRMED_SUB, CONFIRMED_DIFF, REVOKED = "已确认同一家", "已确认子公司", "确认不同", "已撤销"
 KIND_SAME_COMPANY = "same_company"
 MAX_CHAIN = 5
+JUDGMENT_EXTRA: ContextVar[dict | None] = ContextVar("judgment_extra", default=None)  # 见 core_engine/submissions.py
 
 CJK = re.compile(r"[一-鿿]")
 KANA = re.compile(r"[぀-ヿ가-힯]")
@@ -475,6 +477,8 @@ def _now() -> str:
 
 
 def _insert(conn, subject: str, predicate: str, value: dict, quote: str = "", method: str = "reviewed") -> int:
+    if predicate == "human.judgment" and JUDGMENT_EXTRA.get():  # 学生提交、老师通过：留痕里多记 submitted_by、submission_id
+        value = {**value, **JUDGMENT_EXTRA.get()}
     return conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id, quote) "
                              "VALUES (:s, :p, CAST(:v AS jsonb), :m, NULL, :q) RETURNING claim_id"),
                         {"s": subject, "p": predicate, "v": json.dumps(value, ensure_ascii=False), "m": method, "q": (quote or "")[:300]}).scalar_one()
