@@ -238,5 +238,6 @@ scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场�
 - `... drug_recheck name-judge [--run]`：按名字建的药对象各问一次自建模型"是不是一个具体的药名"，记 `drug.name_check`（drug_name / not_drug_name / unsure，标模型判定）；`ontology/drug_name_words.json` 的短词表直接判。不带 `--run` 只数调用次数。`sample --n 100 --out 文件.csv` 抽样给人看。
 - `... drug_recheck tidy-names [--apply]`：研发代号对象的名字去剂型、剂量后缀（编号不动；--apply 会改 `atlas_objects.name`，旧值在输出里留底）。`possible-same` 记"可能是同一个，待人核"（MIL62/MIL162），`dirty-codes` 只列清单。
 - `... core_engine.drug_approval run --confirm-quiet [--apply]`：读 fabric 里的化学药品目录集，用英文药名对药对象，记 `drug.approval_no`。读之前同全球试验：确认不在写库时段、禁读标记文件。
-- "药多少个"＝药对象总数 − 判成"不是药名"的 − 已并到别的对象上的，在 `/api/inventory/counts` 里（`drugs_detail` 有各项）。
+- "药多少个"数去重后的：不是药名的不数；并到别的药对象上的不数；几个对象挂到底图上同一个药的只数一个（单独一个对象挂上去的照数）。在 `/api/inventory/counts` 里，`drugs_detail` 有各项。
+- `... drug_recheck fix-extraction [--apply]`（旧代号对象指向抽取修正后的新对象）、`name-aliases [--apply]`（括号里的叫法记成别名，名字不动）。
 - NCI 术语库、ChEMBL 放 `/data/reference/`（`ontology/drug_identity.json` 的 `pubdb.base_dir`），用 `core_engine.public_db import --file` 读本地文件。

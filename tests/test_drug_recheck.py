@@ -92,3 +92,11 @@ def test_catalog_read_refuses_without_confirm_and_with_hold_file(tmp_path):
     (tmp_path / "hold").unlink()
     rows, stat = ap.read_catalog(cfg, True, fetch=fetch, sleep=lambda s: None)
     assert len(rows) == 2 and stat["stopped"] == "done" and calls == [None, "c1"]
+
+
+def test_extraction_fix_and_name_alias_lists_and_paren_aliases():
+    spec = json.loads(rc.MERGES_FILE.read_text(encoding="utf-8"))
+    assert spec["extraction_fixes"][0]["old"] == "drug:dev_code:CP945" and spec["extraction_fixes"][0]["new"] == "drug:dev_code:CP945598"
+    assert set(spec["name_aliases"]) == {"drug:dev_code:BAY948862", "drug:dev_code:ONT380"}
+    assert rc.paren_aliases("Finerenone (Kerendia, BAY94-8862)") == ["Kerendia", "BAY94-8862"]
+    assert rc.paren_aliases("Tucatinib (ONT-380)") == ["ONT-380"] and rc.paren_aliases("SHR-A1811") == []

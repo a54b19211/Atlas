@@ -9,6 +9,8 @@
   sample [--n 100] [--out 文件]    从已判结果里随机抽样（固定种子）出一份 CSV 给人看
   tidy-names [--apply]     研发代号对象的名字去掉剂型、剂量、方案后缀（对象编号不动）。--apply 会改 atlas_objects.name（旧值在输出里留底）——这是唯一改旧行的一步
   possible-same [--apply]  按 ontology/drug_merges.json 的 possibly_same 记"可能是同一个，待人核"（drug.possibly_same），不合并
+  fix-extraction [--apply] 代号抽取修正后旧对象指向新对象（CP945→CP945598，注明抽取修正）
+  name-aliases [--apply]   BAY948862、ONT380：名字不动，括号里的叫法记成一条别名 drug.alias
   dirty-codes              只列研发代号对象里看着不干净的
 不删对象。批准文号见 core_engine/drug_approval.py。
 """
@@ -237,10 +239,51 @@ def possible_same(engine, apply: bool = False) -> dict:
     return {"pairs": out, "dry_run": not apply}
 
 
+def fix_extraction(engine, apply: bool = False) -> dict:
+    """代号抽取修正后，旧对象指向新对象（drug.identity，step=extraction_fix，注明"抽取修正"）。新对象还不存在（没重抽）就只报、不写。"""
+    spec = json.loads(MERGES_FILE.read_text(encoding="utf-8")).get("extraction_fixes", [])
+    out = []
+    for m in spec:
+        with engine.connect() as conn:
+            have = {r[0]: r[1] for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": [m["old"], m["new"]]})}
+        row = {"old": m["old"], "new": m["new"], "old_exists": m["old"] in have, "new_exists": m["new"] in have}
+        if apply and row["old_exists"] and row["new_exists"]:
+            ident = {"anchor": {"type": "object", "object_id": m["new"]}, "status": "matched", "step": "extraction_fix",
+                     "reason": "抽取修正：" + m["note"], "matched_name": have[m["new"]], "candidates": [], "checks": {"tumor_class": "na", "form": "na"}}
+            with engine.begin() as conn:
+                row["added"] = append_claim(conn, {"subject_id": m["old"], "predicate": "drug.identity", "value": ident, "method": "registry",
+                                                   "version_id": None, "quote": m["note"][:300]})
+        out.append(row)
+    return {"fixes": out, "dry_run": not apply}
+
+
+def paren_aliases(name: str) -> list[str]:
+    """名字结尾括号里的叫法（按逗号、分号拆开）；没有括号返回空。"""
+    m = re.search(r"\(([^()]*)\)\s*$", name or "")
+    return [x.strip() for x in re.split(r"[,;]", m.group(1)) if x.strip()] if m else []
+
+
+def name_aliases(engine, apply: bool = False) -> dict:
+    """括号里是另一个叫法的代号对象（BAY948862、ONT380）：名字不动，括号里的叫法记成一条别名说法 drug.alias。对象清单在 drug_merges.json 的 name_aliases。"""
+    ids = json.loads(MERGES_FILE.read_text(encoding="utf-8")).get("name_aliases", [])
+    with engine.connect() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": ids})]
+    out = []
+    for r in rows:
+        al = paren_aliases(r["name"])
+        row = {"object_id": r["object_id"], "name": r["name"], "aliases": al}
+        if apply and al:
+            with engine.begin() as conn:
+                row["added"] = append_claim(conn, {"subject_id": r["object_id"], "predicate": "drug.alias", "method": "registry",
+                                                   "value": {"aliases": al, "from": "name_parenthesis"}, "version_id": None, "quote": r["name"][:300]})
+        out.append(row)
+    return {"objects": out, "dry_run": not apply}
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m core_engine.drug_recheck")
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("merge-rule", "tidy-names", "possible-same"):
+    for name in ("merge-rule", "tidy-names", "possible-same", "fix-extraction", "name-aliases"):
         sub.add_parser(name).add_argument("--apply", action="store_true")
     j = sub.add_parser("name-judge")
     j.add_argument("--run", action="store_true")
@@ -266,6 +309,10 @@ def main(argv=None) -> int:
             out = tidy_names(engine, args.apply)
         elif args.command == "possible-same":
             out = possible_same(engine, args.apply)
+        elif args.command == "fix-extraction":
+            out = fix_extraction(engine, args.apply)
+        elif args.command == "name-aliases":
+            out = name_aliases(engine, args.apply)
         else:
             out = dirty_code_candidates(engine)
         out["db"] = engine.url.database

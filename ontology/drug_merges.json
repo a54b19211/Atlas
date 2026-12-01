@@ -1,6 +1,10 @@
 {
   "说明": "MIL62/MIL162 不合并（产品 12-01 夜）：只记一条\"可能是同一个，待人核\"。出处：药审中心突破性治疗名单写 MIL62，受理表两条都写 MIL162（同一家企业），受理表可能多打了一个 1（M20 记录，常识判断）。",
   "merges": [],
+  "extraction_fixes": [
+    {"old": "drug:dev_code:CP945", "new": "drug:dev_code:CP945598", "note": "CP-945,598 的千分位逗号把代号截成了 CP945，代号抽取已改写法，重抽出 CP945598"}
+  ],
+  "name_aliases": ["drug:dev_code:BAY948862", "drug:dev_code:ONT380"],
   "possibly_same": [
     {"drug": "drug:dev_code:MIL162", "with": "drug:dev_code:MIL62",
      "evidence": "名单写 MIL62，受理表两条都写 MIL162（同一家企业）；可能是受理表多打了一个 1，待人核（M20 12-01 记录）"}

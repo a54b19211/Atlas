@@ -41,22 +41,32 @@ def counts(engine=None) -> dict:
         graph = _graph(conn)
         drug_total = int(kinds.get("drug", 0))
         excluded = _drugs_excluded(conn)
-    kinds["drug"] = drug_total - excluded["either"]  # 药多少个＝药对象总数 − 判成"不是药名"的 − 已并到别的对象上的（产品 12-01 夜）
+    kinds["drug"] = drug_total - excluded["removed"]  # 药多少个＝去重后的：不是药名的、并到别的对象上的、挂到底图同一个药的多余对象都不数（产品 12-01 夜）
     return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
             "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": graph}
 
 
 def _drugs_excluded(conn) -> dict:
-    """不计入"药多少个"的药对象：最新一条 drug.name_check 判不是药名的；最新一条 drug.identity 已并到别的药对象上的（锚点是对象）。两种都有的只减一次。"""
+    """不计入"药多少个"的（产品 12-01 夜，第二轮）：① 最新一条 drug.name_check 判不是药名的；② 最新一条 drug.identity 已并到别的药对象上的（锚点是对象）；
+    ③ 我们的几个药对象挂到底图上同一个药的（锚点是骨架节点，按主节点分组，每组只数一个，其余不数）。单独一个对象挂上去的照数。
+    ①②都有的只减一次；③只在没被①②去掉的对象里分组。返回各项个数，either＝①②去掉的，skeleton_dup＝③多出来的，removed＝合计。"""
     row = conn.execute(text(
         "WITH latest AS (SELECT DISTINCT ON (subject_id, predicate) subject_id, predicate, value FROM atlas_claims "
         "WHERE predicate IN ('drug.name_check', 'drug.identity') ORDER BY subject_id, predicate, claim_id DESC), "
         "f AS (SELECT subject_id, (predicate = 'drug.name_check' AND value->>'verdict' = 'not_drug_name') AS no_drug, "
-        "(predicate = 'drug.identity' AND value->>'status' = 'matched' AND value->'anchor'->>'type' = 'object') AS merged FROM latest) "
-        "SELECT count(DISTINCT subject_id) FILTER (WHERE no_drug) AS not_drug_name, count(DISTINCT subject_id) FILTER (WHERE merged) AS merged, "
-        "count(DISTINCT subject_id) FILTER (WHERE no_drug OR merged) AS either FROM f")).mappings().one()
-    return {k: int(v or 0) for k, v in row.items()}
+        "(predicate = 'drug.identity' AND value->>'status' = 'matched' AND value->'anchor'->>'type' = 'object') AS merged FROM latest), "
+        "gone AS (SELECT DISTINCT subject_id FROM f WHERE no_drug OR merged), "
+        "live AS (SELECT value->'anchor'->'node_ids'->>0 AS node FROM latest WHERE predicate = 'drug.identity' AND value->>'status' = 'matched' "
+        "AND value->'anchor'->>'type' = 'skeleton' AND value->'anchor'->'node_ids'->>0 IS NOT NULL "
+        "AND subject_id NOT IN (SELECT subject_id FROM gone)), "
+        "dup AS (SELECT COALESCE(sum(n - 1), 0) AS d FROM (SELECT count(*) AS n FROM live GROUP BY node) g) "
+        "SELECT (SELECT count(DISTINCT subject_id) FILTER (WHERE no_drug) FROM f) AS not_drug_name, "
+        "(SELECT count(DISTINCT subject_id) FILTER (WHERE merged) FROM f) AS merged, (SELECT count(*) FROM gone) AS either, "
+        "(SELECT d FROM dup) AS skeleton_dup")).mappings().one()
+    out = {k: int(v or 0) for k, v in row.items()}
+    out["removed"] = out["either"] + out["skeleton_dup"]
+    return out
 
 
 GRAPH_KINDS = ("drug", "gene", "disease", "pathway")

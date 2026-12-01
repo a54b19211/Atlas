@@ -245,7 +245,7 @@ def write_identity(engine, res: dict[str, dict]) -> int:
     with engine.begin() as conn:
         for oid, r in res.items():
             last = _latest(conn, oid, "drug.identity") or {}
-            if last.get("method") == "reviewed" or (last.get("value") or {}).get("step") == "merge_rule":
+            if last.get("method") == "reviewed" or (last.get("value") or {}).get("step") in ("merge_rule", "extraction_fix"):
                 continue  # 人工复核过的、按规则并过的（drug_recheck merge-rule）不被自动结果盖掉
             i = r["identity"]
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
