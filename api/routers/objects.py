@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
-from core_engine import applications, objects, programs
+from core_engine import applications, objects, programs, regulatory
 
 router = APIRouter(prefix="/api/objects", tags=["objects"])
 
@@ -26,6 +26,11 @@ def sync_applications(body: SyncIn, _: str = Depends(require_admin)):
         return applications.sync_versions(body.version_ids)
     except applications.RulesMissing:
         raise HTTPException(409, "ontology/applications.json 里的 implied_full_load_until 还没填")
+
+
+@router.post("/sync-regulatory")
+def sync_regulatory(body: SyncIn, _: str = Depends(require_admin)):
+    return regulatory.sync_versions(body.version_ids)
 
 
 @router.get("/trials/{nct}")
@@ -58,6 +63,22 @@ def applications_list(since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{
 @router.get("/applications/quarterly")
 def applications_quarterly(kind: str = Query(..., pattern="^(accept|implied)$")):
     return applications.quarterly(kind)
+
+
+@router.get("/regulatory")
+def regulatory_list(list: str | None = Query(None, pattern="^(btd|priority|data_protection|conditional)$"),
+                    since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    return {"regulatory": regulatory.list_regulatory(list, since)}
+
+
+@router.get("/drugs/{object_id}/regulatory")
+def drug_regulatory(object_id: str):
+    return {"regulatory": regulatory.of_drug(object_id)}
+
+
+@router.get("/applications/{accept_no}/regulatory")
+def application_regulatory(accept_no: str):
+    return {"regulatory": regulatory.of_application(accept_no)}
 
 
 @router.get("/orgs/{object_id}/timeline")
