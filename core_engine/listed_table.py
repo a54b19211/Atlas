@@ -148,7 +148,7 @@ def read_review(path: str) -> dict[tuple[str, str], str]:
 def apply_review(data: dict, review: dict) -> list[str]:
     """复核后的类别写进 builtin_categories 和名单行，去掉这些家的"未核"。返回复核表里在名单里找不到的代码。"""
     cats, unreviewed = data["builtin_categories"], data["builtin_category_unreviewed"]
-    ex = {"HKEX": ("HKEX",), "US": ("NASDAQ", "NYSE")}
+    ex = {"HKEX": ("HKEX",), "US": ("NASDAQ", "NYSE", "OTC")}
     unknown = []
     for (market, code), cat in review.items():
         hit = False

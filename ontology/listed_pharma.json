@@ -1,5 +1,5 @@
 {
-  "version": "l1.20261202.2",
+  "version": "l1.20261202.3",
   "description": "上市药企名单：人写，不用模型猜",
   "orgs": [
     {
@@ -1201,7 +1201,7 @@
     },
     {
       "name_cn": "百济神州",
-      "name_en": "",
+      "name_en": "BEONE MEDICINES",
       "aliases": [],
       "exchange": "HKEX",
       "code": "06160",
@@ -1246,7 +1246,7 @@
     },
     {
       "name_cn": "诺诚健华",
-      "name_en": "",
+      "name_en": "INNOCARE",
       "aliases": [],
       "exchange": "HKEX",
       "code": "09969",
@@ -1276,7 +1276,7 @@
     },
     {
       "name_cn": "百奥赛图",
-      "name_en": "",
+      "name_en": "BIOCYTOGEN-B",
       "aliases": [],
       "exchange": "HKEX",
       "code": "02315",
@@ -1312,7 +1312,9 @@
     {
       "name_cn": "科伦博泰",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "SKB BIO"
+      ],
       "exchange": "HKEX",
       "code": "06990",
       "category": "药企",
@@ -1341,7 +1343,7 @@
     },
     {
       "name_cn": "复宏汉霖",
-      "name_en": "",
+      "name_en": "HENLIUS",
       "aliases": [],
       "exchange": "HKEX",
       "code": "02696",
@@ -1417,7 +1419,9 @@
     {
       "name_cn": "中国生物制药",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "SBP GROUP"
+      ],
       "exchange": "HKEX",
       "code": "01177",
       "category": "药企",
@@ -1461,7 +1465,7 @@
     },
     {
       "name_cn": "康诺亚",
-      "name_en": "",
+      "name_en": "KEYMED BIO-B",
       "aliases": [],
       "exchange": "HKEX",
       "code": "02162",
@@ -1491,7 +1495,7 @@
     },
     {
       "name_cn": "云顶新耀",
-      "name_en": "",
+      "name_en": "EVEREST MED",
       "aliases": [],
       "exchange": "HKEX",
       "code": "01952",
@@ -1537,7 +1541,9 @@
     {
       "name_cn": "和铂医药",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "HBM HOLDINGS-B"
+      ],
       "exchange": "HKEX",
       "code": "02142",
       "category": "药企",
@@ -1581,7 +1587,7 @@
     },
     {
       "name_cn": "晶泰科技",
-      "name_en": "",
+      "name_en": "XTALPI",
       "aliases": [],
       "exchange": "HKEX",
       "code": "02228",
@@ -2030,7 +2036,9 @@
     {
       "name_cn": "康希诺",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "CANSINOBIO"
+      ],
       "exchange": "HKEX",
       "code": "06185",
       "category": "药企",
@@ -2178,6 +2186,21 @@
       "category_note": "按名称初分，未核"
     },
     {
+      "name_cn": "凯信远达",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "OTC",
+      "code": "CASIF",
+      "category": "药企",
+      "cik": "1962738",
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "U1 cik、代码＝SEC submissions（https://data.sec.gov/submissions/CIK0001962738.json，实测，查看日期 2026-12-01），公司名 CASI Pharmaceuticals, Inc.，曾用名 CASI Pharmaceuticals Holdings, Inc.（2023-01 至 02）｜name_cn 暂用识别名，待核",
+      "category_note": "按名称初分，未核"
+    },
+    {
       "name_cn": "万春医药",
       "name_en": "",
       "aliases": [],
@@ -2205,6 +2228,21 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "U1 ticker、cik＝APLM，SEC 登记名 Apollomics Inc.（SEC 公司代码表（https://www.sec.gov/files/company_tickers.json，实测取于 2026-12-01，请求头 User-Agent 为 BioRadar research bot））；exchange 沿用线索列 NASDAQ（SEC 表不含交易所）｜name_cn 暂用识别名，待核",
+      "category_note": "按名称初分，未核"
+    },
+    {
+      "name_cn": "天境生物",
+      "name_en": "",
+      "aliases": [],
+      "exchange": "NASDAQ",
+      "code": "NBP",
+      "category": "药企",
+      "cik": "1778016",
+      "hkex_stock_id": null,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "U1 cik、代码＝SEC submissions（https://data.sec.gov/submissions/CIK0001778016.json，实测，查看日期 2026-12-01），公司名 NovaBridge Biosciences，曾用名 I-Mab（2019-07 至 2025-10），按曾用名对上｜name_cn 暂用识别名，待核",
       "category_note": "按名称初分，未核"
     }
   ],

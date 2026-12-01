@@ -13,14 +13,14 @@ from sqlalchemy import text
 from core_engine import objects
 
 LISTED_FILE = Path(__file__).resolve().parents[1] / "ontology" / "listed_pharma.json"
-EXCHANGES = ("HKEX", "NASDAQ", "NYSE", "SSE", "SZSE", "BSE")
+EXCHANGES = ("HKEX", "NASDAQ", "NYSE", "OTC", "SSE", "SZSE", "BSE")
 # 类别：雷达按类筛用。药企以外的类别是原来在采的名单里混进来的（不删、照采），产品定
 CATEGORIES = ("药企", "研发外包", "器械", "医疗服务", "健康服务", "医药流通", "其他", "重复柜台")
 SOURCES = ("product_table", "hkex_builtin", "sec_builtin", "manual")
 REQUIRED = ("name_cn", "name_en", "aliases", "exchange", "code", "source", "category",
             "cik", "hkex_stock_id", "cninfo_org_id", "subsidiaries")
 CODE_PATTERN = {"HKEX": r"\d{5}", "SSE": r"\d{6}", "SZSE": r"\d{6}", "BSE": r"\d{6}",
-                "NASDAQ": r"[A-Z][A-Z.\-]{0,5}", "NYSE": r"[A-Z][A-Z.\-]{0,5}"}
+                "NASDAQ": r"[A-Z][A-Z.\-]{0,5}", "OTC": r"[A-Z][A-Z.\-]{0,5}", "NYSE": r"[A-Z][A-Z.\-]{0,5}"}
 CATEGORY_NOTE = "按名称初分，未核"  # 类别还没人核过的条目带这句；核过的去掉
 BUILTIN_KEYS = {"HKEX": r"\d{5}", "US": r"[A-Z][A-Z.\-]{0,5}"}
 
