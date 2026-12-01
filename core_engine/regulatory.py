@@ -69,8 +69,30 @@ def split_accept_nos(raw) -> list[str]:
     return out
 
 
+ROUTE_ORDER = ("dev_code", "application", "cn_generic")  # 三条路：药名抽研发代号、受理号上已有药（M45）、中文通用名（M61）
+
+
+def combine_routes(routes: dict[str, dict[str, str]]) -> tuple[list[dict], dict | None]:
+    """各条路对到的药（路名 → {药对象号: 药名}）→ (reg.drug 的值列表, reg.drug_diff 的值或 None)。
+    两条以上的路都有结果才写 agree；各路结果不是同一批药就是不一致：各路都留、不挑。只有两条路时和 M20 原来的写法一样。"""
+    nonempty = {v: routes[v] for v in ROUTE_ORDER if routes.get(v)}
+    multi = len(nonempty) >= 2
+    sets = [set(r) for r in nonempty.values()]
+    same = all(x == sets[0] for x in sets) if sets else True
+    ids = list(dict.fromkeys(d for r in nonempty.values() for d in r))
+    values = []
+    for did in ids:
+        value = {"object_id": did, "name": next(r[did] for r in nonempty.values() if did in r),
+                 "via": [v for v, r in nonempty.items() if did in r]}
+        if multi:
+            value["agree"] = same
+        values.append(value)
+    return values, ({v: sorted(r) for v, r in nonempty.items()} if multi and not same else None)
+
+
 # ── 一条 fabric 版本 → 对象和说法（纯函数，不连库）──────────────────────────
-def regulatory_plan(item: dict, app_ids: set[str], app_drugs: dict[str, dict[str, str]], words: dict | None = None) -> dict | None:
+def regulatory_plan(item: dict, app_ids: set[str], app_drugs: dict[str, dict[str, str]], words: dict | None = None,
+                    cn_lookup=None) -> dict | None:
     """app_ids：图谱里已有的受理号对象的受理号；app_drugs：受理号 → {药对象号: 药名}（M45 写的 app.drug）。
     返回 {object, claims, drug_objects, stats}；不是四张名单、或没有记录号返回 None。"""
     structured = (item.get("facts") or {}).get("structured") or {}
@@ -146,18 +168,15 @@ def regulatory_plan(item: dict, app_ids: set[str], app_drugs: dict[str, dict[str
     route_b = {}
     for n in linked:
         route_b.update(app_drugs.get(n, {}))
-    both = bool(route_a) and bool(route_b)
-    same = set(route_a) == set(route_b)
-    for did in list(route_a) + [d for d in route_b if d not in route_a]:
-        via = [v for v, r in (("dev_code", route_a), ("application", route_b)) if did in r]
-        value = {"object_id": did, "name": route_a.get(did) or route_b.get(did), "via": via}
-        if both:
-            value["agree"] = same
+    route_c = cn_lookup(name) if cn_lookup and name else {}  # 路三：中文通用名（M61），不给查找函数就没有这一路
+    values, diff = combine_routes({"dev_code": route_a, "application": route_b, "cn_generic": route_c})
+    for value in values:
         claim("reg.drug", value, name)
-    if both and not same:
-        claim("reg.drug_diff", {"dev_code": sorted(route_a), "application": sorted(route_b)}, name)
+    if diff:
+        claim("reg.drug_diff", diff, name)
+    both = len([r for r in (route_a, route_b, route_c) if r]) >= 2
     stats = {"list": list_code, "has_accept": bool(nos), "accept_no_object": len(nos) - len(linked), "linked": bool(linked),
-             "route_a": bool(route_a), "route_b": bool(route_b), "both": both, "differ": both and not same}
+             "route_a": bool(route_a), "route_b": bool(route_b), "route_c": bool(route_c), "both": both, "differ": diff is not None}
     return {"object": obj, "claims": claims, "drug_objects": drug_objects, "stats": stats}
 
 
