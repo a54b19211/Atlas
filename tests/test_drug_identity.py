@@ -76,12 +76,12 @@ def test_review_needs_evidence_and_relink_finds_nodes_in_the_new_version(ieng):
         idx = di.load_index(conn)
         drugs, trials_of = di.drugs_from_atlas(conn, CFG)
     di.write_identity(ieng, di.resolve_many(drugs, idx, CFG))
-    with ieng.begin() as conn:  # 第二版骨架：只有 SHR-A1811 的节点，没有 Trastuzumab
+    with ieng.begin() as conn:  # 第二版骨架：只有 SHR-A1811 的节点，没有 Trastuzumab（newdrugx 已人工复核为 new，不挂骨架，不在重对之列）
         conn.execute(text("UPDATE atlas_skeleton_versions SET status='previous' WHERE version_id=1"))
         conn.execute(text("INSERT INTO atlas_skeleton_versions (version_id, name, version, dataset_doi, license, status) VALUES (2, 'OptimusKG', '3.3', 'd', 'l', 'active')"))
         conn.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name) VALUES (2, 'CHEMBL1', 'drug', 'chembl', 'CHEMBL1', 'SHR-A1811')"))
     out = di.relink(ieng, 1, 2)
-    assert out["relinked"] == 1 and out["not_found"] == 2 and {x["node"] for x in out["not_found_list"]} == {"CHEMBL2"}
+    assert out["relinked"] == 1 and out["not_found"] == 1 and {x["node"] for x in out["not_found_list"]} == {"CHEMBL2"}
 
 
 def test_review_list_lists_people_and_check_failures(ieng):
