@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
-from core_engine import judgments
+from core_engine import companies, judgments
 
 router = APIRouter(prefix="/api/judgments", tags=["judgments"])
 
@@ -56,8 +56,8 @@ def reviewer(admin_user: str = Depends(require_admin)) -> str:
 def _run(fn, **kw):
     try:
         return fn(**kw)
-    except judgments.JudgmentError as exc:
-        raise HTTPException(409 if exc.code in ("changed", "not_latest", "already", "already_revoked", "cycle", "parent_child", "already_same") else 400,
+    except (judgments.JudgmentError, companies.CompanyError) as exc:
+        raise HTTPException(409 if exc.code in ("changed", "not_latest", "already", "already_revoked", "cycle", "parent_child", "same_group") else 400,
                             {"error": exc.code, "message": exc.message}) from None
     except Exception:  # noqa: BLE001 -- 不把连接串或异常文字回给调用者
         raise HTTPException(503, "暂时写不了，没有改动") from None
