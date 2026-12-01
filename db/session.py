@@ -8,10 +8,11 @@ from contextlib import contextmanager
 from typing import Generator, Optional
 
 from loguru import logger
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from config.settings import APP
+from db.dsn_safe import safe_create_engine
 from db.models import Base
 
 # 引擎单例，启动时按需初始化
@@ -30,7 +31,7 @@ def get_engine():
     if not db_url:
         return None
 
-    _engine = create_engine(
+    _engine = safe_create_engine(
         db_url,
         pool_size=APP.DB_POOL_SIZE,
         max_overflow=30,
