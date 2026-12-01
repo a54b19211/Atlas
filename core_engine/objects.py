@@ -122,6 +122,7 @@ def find_dev_codes(name: str, words: dict | None = None) -> list[tuple[str, str]
     先把"dose 加数字"这类尾词模式去掉再找，免得 Dose 10 被当成代号。"""
     words = words or load_drug_words()
     s = unicodedata.normalize("NFKC", name or "")
+    s = re.sub(r"([A-Za-z]{2,6}-\d{2,3}),(\d{3})(?![\dA-Za-z])", r"\1\2", s)  # CP-945,598 是一个代号，不是 CP-945 加逗号后面的字
     for pat in words["tail_patterns"]:
         s = re.sub(r"(?i)(?<![A-Za-z0-9])(?:" + pat + r")(?![A-Za-z0-9])", " ", s)
     if words.get("mutation_genes"):  # 基因符号加突变名（BRAF V600E）不是代号：两头都不取，药名退回按通用名处理
@@ -171,6 +172,31 @@ def clean_generic_name(name: str, words: dict | None = None) -> str:
         t = tail.sub("", s).strip()
         if t == s or not t:
             return s if t == s else ""
+        s = t
+
+
+_NAME_TAIL_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
+
+
+def tidy_name(name: str, words: dict | None = None) -> str:
+    """药对象的显示名：去掉结尾的剂型词、剂量、方案词和说明性括号（HMPL-306 Regimen → HMPL-306；HSK47388 tablets (I) → HSK47388）。
+    只动结尾；去光了或没有变化就原样返回。名字里间隔着别的内容（括号里是另一个叫法）不动。"""
+    words = words or load_drug_words()
+    tail = re.compile(_tail_regex(words).pattern, re.IGNORECASE)
+    s = (name or "").strip()
+    while True:
+        t = s
+        m = _NAME_TAIL_PAREN.search(t)
+        if m and (len(m.group(1).strip()) <= 3 or _is_description(m.group(1), words)):
+            t = t[:m.start()].rstrip()
+        t2 = tail.sub("", t).rstrip(" ,")
+        if t2:
+            t = t2
+        t2 = re.sub(r"(?i)[\s,]+dose\s+[a-z]$", "", t)  # PIPE-791 Dose A：剂量组用字母编的（数字编的在 tail_patterns 里）
+        if t2:
+            t = t2
+        if not t or t == s:
+            return s
         s = t
 
 
@@ -370,7 +396,7 @@ def test_drugs_of(facts: dict, words: dict | None = None, known=None) -> tuple[l
             name = generic
         if codes:
             for code, fragment in codes:
-                add(object_id("drug", "dev_code", code), "dev_code", code, name if len(codes) == 1 else fragment, aliases)
+                add(object_id("drug", "dev_code", code), "dev_code", code, tidy_name(name, words) if len(codes) == 1 else fragment, aliases)
             return True
         generic = generic or clean_generic_name(name, words)
         if not generic or not re.search(r"[A-Za-z]", generic):  # 去光了、没有字母（7+3 里的 3）

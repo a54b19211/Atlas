@@ -1,14 +1,21 @@
 """
-药对象返工（M52，产品 12-01 补）：老路子建的药重判、不干净的代号对象、已知要合并的对子。默认只读（dry-run），--apply 才写说法。
+药对象返工（M52，产品 12-01 补，12-01 夜裁定后）。默认只读（dry-run），--apply / --run 才写说法。说法表只追加（tidy-names 例外，见下）。
 
-  python -m core_engine.drug_recheck old-route [--apply]    只出现在 trial.studies（老路子）、没出现在任何 trial.test_drugs 里的药对象，
-                                                            用 M10 的规则重判；判不过的写 drug.name_check：M10 什么都不建的标 is_drug_name=false（不计入"药多少个"）；M10 建成别的对象的只记 other_spelling，不标不是药名
-  python -m core_engine.drug_recheck dirty-codes            研发代号对象里看着不干净的（逗号、细胞系、佐剂等），只列清单，不写（判法等产品定）
-  python -m core_engine.drug_recheck merge-known [--apply]  按 ontology/drug_merges.json 合并（写 drug.identity，anchor 指向主药对象，来路 reviewed）
-不删对象，说法表只追加。批准文号对已上市药（卡 12-01 第 4 件）这里没有做：数据来源和落点还没定，见交付说明。
+  merge-rule [--apply]     老路子药（只在 trial.studies 里、不在任何试验组药里）：去掉剂型和剂量后名字和 M10 建的那个对象完全相同才并；
+                           写 drug.identity（anchor 指向主对象，step=merge_rule，注明"按规则并"）；原对象留着。不完全相同的不并，只列出来
+  name-judge [--run] [--limit N]   "是不是一个具体的药名"：所有按名字建的药对象（id_scheme=name）加 ontology/drug_name_words.json 的 extra 各问一次自建模型，
+                           记 drug.name_check（verdict 是 drug_name / not_drug_name / unsure，标模型判定）；短词表上的名字直接判不是药名，不问模型。
+                           不带 --run 只数：范围、已判过、短词表命中、要调用模型的次数
+  sample [--n 100] [--out 文件]    从已判结果里随机抽样（固定种子）出一份 CSV 给人看
+  tidy-names [--apply]     研发代号对象的名字去掉剂型、剂量、方案后缀（对象编号不动）。--apply 会改 atlas_objects.name（旧值在输出里留底）——这是唯一改旧行的一步
+  possible-same [--apply]  按 ontology/drug_merges.json 的 possibly_same 记"可能是同一个，待人核"（drug.possibly_same），不合并
+  dirty-codes              只列研发代号对象里看着不干净的
+不删对象。批准文号见 core_engine/drug_approval.py。
 """
 import argparse
+import csv
 import json
+import random
 import re
 import sys
 from pathlib import Path
@@ -16,18 +23,41 @@ from pathlib import Path
 from loguru import logger
 from sqlalchemy import text
 
-from core_engine.objects import append_claim, load_drug_words, test_drugs_of
+from core_engine.objects import append_claim, clean_generic_name, load_drug_words, normalize_name, test_drugs_of, tidy_name
 
-MERGES_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_merges.json"
+ONTOLOGY = Path(__file__).resolve().parents[1] / "ontology"
+MERGES_FILE = ONTOLOGY / "drug_merges.json"
+NAME_WORDS_FILE = ONTOLOGY / "drug_name_words.json"
 SQL_TIMEOUT = "120s"
-DIRTY = re.compile(r"[,;]|\b(cell|cells|line|adjuvant|vaccine|dose|regimen)\b|\)\s*$|^\(|[-_]$", re.IGNORECASE)
+DIRTY = re.compile(r"[,;]|\b(cell|cells|line|lysates?|adjuvant|vaccine|dose|regimen)\b|\)\s*$|^\(|[-_]$", re.IGNORECASE)
+DOSE = re.compile(r"(?<![a-z0-9])\d+(?:\.\d+)?\s*(?:mg|g|mcg|ug|µg|ml|iu|%)(?![a-z])|\s\d+(?:\.\d+)?$", re.IGNORECASE)
+
+NAME_PROMPT = """名称：{name}
+这是不是一个具体的药（化学药、生物制品、疫苗、基因或细胞治疗产品，或研发代号对应的药）的名字？
+标准治疗、安慰剂、手术、放疗、检查、行为干预、器械、一类药的泛称、饮食或细胞系试剂都不算。
+只输出 JSON：{{"verdict": "yes 或 no 或 unsure", "reason": "一句话理由"}}"""
+VERDICTS = {"yes": "drug_name", "no": "not_drug_name", "unsure": "unsure"}
 
 
+def load_name_words(path: Path = NAME_WORDS_FILE) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# ── M10 重判和按规则并 ────────────────────────────────────────────────
 def m10_judge(name: str, words: dict | None = None) -> list[str]:
-    """一个干预名称交给 M10 的试验组药规则，返回它会建的药对象编号（空＝M10 认为不是药）。"""
+    """一个干预名称交给 M10 的试验组药规则，返回它会建的药对象编号（空＝M10 什么都不建）。"""
     facts = {"interventions": [{"name": name, "type": "DRUG"}], "arm_groups": []}
     drugs, _ = test_drugs_of(facts, words or load_drug_words())
     return [d["object_id"] for d in drugs]
+
+
+def spelling_key(name: str, words: dict, cfg: dict) -> str:
+    """去掉剂型和剂量以后的名字（规范化小写）：两个对象的 key 完全相同才算同一个写法。"""
+    from disambiguation.drug_flow import strip_forms
+
+    n = DOSE.sub(" ", normalize_name(name))
+    n = re.sub(r"\s+", " ", n).strip()
+    return clean_generic_name(strip_forms(n, cfg) or n, words)
 
 
 def old_route_candidates(conn, limit: int = 100000) -> list[dict]:
@@ -42,33 +72,131 @@ def old_route_candidates(conn, limit: int = 100000) -> list[dict]:
     return [dict(r._mapping) for r in rows]
 
 
-def recheck_old_route(engine, apply: bool = False) -> dict:
+def plan_merge_rule(conn, cfg: dict) -> dict:
+    """只读：老路子药里哪些按规则并、哪些不并（含原因）。"""
+    words = load_drug_words()
+    cands = old_route_candidates(conn)
+    judged = [(c, m10_judge(c["name"], words)) for c in cands]
+    targets = sorted({i for _, ids in judged if len(ids) == 1 for i in ids})
+    info = {r.object_id: r.name for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": targets})} if targets else {}
+    merge, keep, pass_ = [], [], 0
+    for c, ids in judged:
+        if c["object_id"] in ids:
+            pass_ += 1
+        elif len(ids) != 1:
+            keep.append({"object_id": c["object_id"], "name": c["name"], "why": "M10 什么都不建" if not ids else "M10 拆成多个药", "m10": ids})
+        elif ids[0] not in info:
+            keep.append({"object_id": c["object_id"], "name": c["name"], "why": "M10 建的那个对象在对象册里还不存在", "m10": ids})
+        elif spelling_key(c["name"], words, cfg) != spelling_key(info[ids[0]], words, cfg):
+            keep.append({"object_id": c["object_id"], "name": c["name"], "why": "去掉剂型和剂量后名字不完全相同", "m10": ids})
+        else:
+            merge.append({"object_id": c["object_id"], "name": c["name"], "into": ids[0], "into_name": info[ids[0]]})
+    return {"candidates": len(cands), "pass": pass_, "merge": merge, "not_merged": keep}
+
+
+def merge_by_rule(engine, cfg: dict, apply: bool = False) -> dict:
+    with engine.begin() as conn:
+        plan = plan_merge_rule(conn, cfg)
+    added = 0
+    if apply and plan["merge"]:
+        with engine.begin() as conn:
+            for m in plan["merge"]:
+                ident = {"anchor": {"type": "object", "object_id": m["into"]}, "status": "matched", "step": "merge_rule",
+                         "reason": "按规则并：去掉剂型和剂量后名字和 M10 建的对象完全相同", "matched_name": m["into_name"], "candidates": [],
+                         "checks": {"tumor_class": "na", "form": "na"}}
+                added += append_claim(conn, {"subject_id": m["object_id"], "predicate": "drug.identity", "value": ident, "method": "registry",
+                                             "version_id": None, "quote": m["name"][:300]})
+    return {"candidates": plan["candidates"], "pass": plan["pass"], "merge": len(plan["merge"]), "not_merged": len(plan["not_merged"]),
+            "claims_added": added, "dry_run": not apply, "merge_list": plan["merge"], "not_merged_list": plan["not_merged"][:300]}
+
+
+# ── 是不是一个具体的药名（自建模型）──────────────────────────────────
+def short_list_hit(name: str, words: dict) -> bool:
+    w = load_name_words()
+    key = normalize_name(name)
+    return key in {normalize_name(x) for x in w["not_a_drug_exact"]} or clean_generic_name(name, words) in {normalize_name(x) for x in w["not_a_drug_exact"]}
+
+
+def ask_name(name: str) -> dict:
+    """问一次自建模型；答不出或调用失败返回 unsure。"""
+    from config.settings import APP
+    from core_engine.cloud_api_client import qwen_extract_structured
+
+    out = qwen_extract_structured(NAME_PROMPT.format(name=name), system_prompt="你是医药行业药物名称助手。直接输出纯 JSON，不要解释。")
+    verdict = VERDICTS.get(str((out or {}).get("verdict") or "").strip().lower(), "unsure")
+    return {"verdict": verdict, "reason": str((out or {}).get("reason") or "")[:300], "model": APP.LLM_MODEL_NAME}
+
+
+def name_scope(conn, limit: int = 100000) -> list[dict]:
+    conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
+    extra = load_name_words().get("extra_objects", [])
+    return [dict(r._mapping) for r in conn.execute(text(
+        "SELECT o.object_id, o.name, (SELECT value FROM atlas_claims c WHERE c.subject_id = o.object_id AND c.predicate = 'drug.name_check' "
+        "ORDER BY c.claim_id DESC LIMIT 1) AS judged FROM atlas_objects o WHERE o.kind = 'drug' AND (o.id_scheme = 'name' OR o.object_id = ANY(:x)) "
+        "ORDER BY o.object_id LIMIT :l"), {"x": extra, "l": limit})]
+
+
+def name_judge(engine, run: bool = False, limit: int | None = None, ask=None) -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core_engine.census import LLM_WORKERS
+
     words = load_drug_words()
     with engine.begin() as conn:
-        cands = old_route_candidates(conn)
-    passed, failed = [], []
-    for c in cands:
-        ids = m10_judge(c["name"], words)
-        if c["object_id"] in ids:
-            passed.append(c["object_id"])
-            continue
-        # 两种判不过：M10 什么都不建（不是药名）；M10 建的是别的对象（同一个药的另一种写法，如 Acetaminophen tablets）——后一种不是"不是药名"
-        verdict = "not_a_drug_name" if not ids else "other_spelling"
-        reason = "M10 规则认为不是药名" if not ids else "M10 规则把它写成别的药对象：" + ", ".join(ids)
-        failed.append({"object_id": c["object_id"], "name": c["name"], "verdict": verdict, "reason": reason, "m10_object_ids": ids})
-    added = 0
-    if apply and failed:
-        with engine.begin() as conn:
-            for f in failed:
-                added += append_claim(conn, {"subject_id": f["object_id"], "predicate": "drug.name_check", "method": "registry",
-                                             "value": {"is_drug_name": f["verdict"] != "not_a_drug_name", "verdict": f["verdict"], "reason": f["reason"],
-                                           "m10_object_ids": f["m10_object_ids"]},
-                                             "version_id": None, "quote": f["name"][:300]})
-    return {"candidates": len(cands), "pass": len(passed), "fail": len(failed), "not_a_drug_name": sum(1 for f in failed if not f["m10_object_ids"]),
-            "rewritten_elsewhere": sum(1 for f in failed if f["m10_object_ids"]), "claims_added": added, "dry_run": not apply,
-            "fail_list": failed[:300]}
+        scope = name_scope(conn)
+    todo = [r for r in scope if not r["judged"]]
+    direct = [r for r in todo if short_list_hit(r["name"], words)]
+    direct_ids = {r["object_id"] for r in direct}
+    asked = [r for r in todo if r["object_id"] not in direct_ids][: limit or None]
+    out = {"scope": len(scope), "already_judged": len(scope) - len(todo), "short_list_hits": len(direct), "model_calls_needed": len(asked),
+           "run": run, "claims_added": 0, "failed": 0}
+    if not run:
+        return out
+    ask = ask or ask_name
+
+    def one(r):
+        try:
+            return r, ask(r["name"])
+        except Exception as e:  # noqa: BLE001  一次出错不拖垮整批：记失败，下次重问
+            logger.warning(f"[name_judge] 问模型出错（{type(e).__name__}）")
+            return r, None
+
+    with ThreadPoolExecutor(LLM_WORKERS) as pool:
+        answers = list(pool.map(one, asked))
+    with engine.begin() as conn:
+        for r in direct:
+            out["claims_added"] += append_claim(conn, {"subject_id": r["object_id"], "predicate": "drug.name_check", "method": "registry",
+                                                       "value": {"verdict": "not_drug_name", "by": "short_list", "reason": "短词表：标准治疗、安慰剂这类"},
+                                                       "version_id": None, "quote": r["name"][:300]})
+        for r, a in answers:
+            if a is None:
+                out["failed"] += 1
+                continue
+            out["claims_added"] += append_claim(conn, {"subject_id": r["object_id"], "predicate": "drug.name_check", "method": "model",
+                                                       "value": {"verdict": a["verdict"], "by": "model", "reason": a["reason"], "model": a["model"]},
+                                                       "version_id": None, "quote": r["name"][:300]})
+    return out
 
 
+def sample(engine, n: int = 100, out: Path | None = None, seed: int = 20261201) -> dict:
+    """已判结果里随机抽 n 个给人看（固定种子，同一批每次抽到同样的）。"""
+    with engine.begin() as conn:
+        conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT DISTINCT ON (c.subject_id) c.subject_id AS object_id, o.name, c.value->>'verdict' AS verdict, c.value->>'by' AS by, "
+            "c.value->>'reason' AS reason FROM atlas_claims c JOIN atlas_objects o ON o.object_id = c.subject_id "
+            "WHERE c.predicate = 'drug.name_check' ORDER BY c.subject_id, c.claim_id DESC LIMIT 100000"))]
+    picked = sorted(random.Random(seed).sample(rows, min(n, len(rows))), key=lambda r: r["object_id"])
+    if out:
+        with Path(out).open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["object_id", "name", "verdict", "by", "reason"])
+            w.writeheader()
+            w.writerows(picked)
+    return {"judged_total": len(rows), "sampled": len(picked), "out": str(out) if out else None,
+            "by_verdict": {v: sum(1 for r in rows if r["verdict"] == v) for v in sorted({r["verdict"] for r in rows})}}
+
+
+# ── 不干净的代号对象、待人核的对子 ────────────────────────────────────
 def dirty_code_candidates(engine, limit: int = 20000) -> dict:
     with engine.begin() as conn:
         conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
@@ -78,39 +206,68 @@ def dirty_code_candidates(engine, limit: int = 20000) -> dict:
     return {"dev_code_objects": len(rows), "suspicious": len(hits), "list": hits[:200]}
 
 
-def merge_known(engine, apply: bool = False, by: str = "M52 返工（产品 12-01）") -> dict:
-    from core_engine.drug_identity import review
+def tidy_names(engine, apply: bool = False) -> dict:
+    words = load_drug_words()
+    changes = []
+    for h in dirty_code_candidates(engine)["list"]:
+        new = tidy_name(h["name"], words)
+        if new != h["name"]:
+            changes.append({"object_id": h["object_id"], "old": h["name"], "new": new})
+    if apply and changes:
+        with engine.begin() as conn:
+            for c in changes:
+                conn.execute(text("UPDATE atlas_objects SET name = :n WHERE object_id = :o AND kind = 'drug' AND id_scheme = 'dev_code'"),
+                             {"n": c["new"], "o": c["object_id"]})
+    return {"changed": len(changes), "list": changes, "dry_run": not apply}
 
-    spec = json.loads(MERGES_FILE.read_text(encoding="utf-8"))["merges"]
+
+def possible_same(engine, apply: bool = False) -> dict:
+    spec = json.loads(MERGES_FILE.read_text(encoding="utf-8")).get("possibly_same", [])
     out = []
     for m in spec:
-        for d in m["drugs"]:
-            with engine.connect() as conn:
-                have = {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": [d, m["into"]]})}
-            row = {"drug": d, "into": m["into"], "both_exist": len(have) == 2, "evidence": m["evidence"]}
-            if apply and row["both_exist"]:
-                row["result"] = review(engine, d, "object:" + m["into"], m["evidence"], by)
-            out.append(row)
-    return {"merges": out, "dry_run": not apply}
+        with engine.connect() as conn:
+            have = {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": [m["drug"], m["with"]]})}
+        row = {"drug": m["drug"], "with": m["with"], "both_exist": len(have) == 2}
+        if apply and row["both_exist"]:
+            with engine.begin() as conn:
+                row["added"] = append_claim(conn, {"subject_id": m["drug"], "predicate": "drug.possibly_same", "method": "registry",
+                                                   "value": {"object_id": m["with"], "status": "待人核", "evidence": m["evidence"]},
+                                                   "version_id": None, "quote": m["evidence"][:300]})
+        out.append(row)
+    return {"pairs": out, "dry_run": not apply}
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m core_engine.drug_recheck")
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("old-route", "merge-known"):
+    for name in ("merge-rule", "tidy-names", "possible-same"):
         sub.add_parser(name).add_argument("--apply", action="store_true")
+    j = sub.add_parser("name-judge")
+    j.add_argument("--run", action="store_true")
+    j.add_argument("--limit", type=int)
+    s = sub.add_parser("sample")
+    s.add_argument("--n", type=int, default=100)
+    s.add_argument("--out")
     sub.add_parser("dirty-codes")
     args = p.parse_args(argv)
     from db.session import get_engine
 
     engine = get_engine()
     try:
-        if args.command == "old-route":
-            out = recheck_old_route(engine, args.apply)
-        elif args.command == "dirty-codes":
-            out = dirty_code_candidates(engine)
+        if args.command == "merge-rule":
+            from core_engine.drug_identity import load_config
+
+            out = merge_by_rule(engine, load_config(), args.apply)
+        elif args.command == "name-judge":
+            out = name_judge(engine, args.run, args.limit)
+        elif args.command == "sample":
+            out = sample(engine, args.n, Path(args.out) if args.out else None)
+        elif args.command == "tidy-names":
+            out = tidy_names(engine, args.apply)
+        elif args.command == "possible-same":
+            out = possible_same(engine, args.apply)
         else:
-            out = merge_known(engine, args.apply)
+            out = dirty_code_candidates(engine)
         out["db"] = engine.url.database
     except Exception as ex:
         logger.error(f"[drug_recheck] 失败：{type(ex).__name__}")

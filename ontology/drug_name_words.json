@@ -1,0 +1,8 @@
+{
+  "说明": "短词表（产品 12-01 夜：只留十来个词，直接判最明显的，不再加长）。名字整段和下面某个词完全相同（规范化后）才直接判不是药名，不问模型。",
+  "not_a_drug_exact": [
+    "standard of care", "standard care", "standard treatment", "standard medical treatment", "standard therapy",
+    "placebo", "best supportive care", "supportive care", "usual care", "no treatment"
+  ],
+  "extra_objects": ["drug:dev_code:H1299", "drug:dev_code:ISA51"]
+}

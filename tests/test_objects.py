@@ -88,7 +88,7 @@ def test_trial_plan_builds_conditions_first_posted_and_dates_from_the_version():
             "source_updated_at": {"value": "2026-11-24", "meaning": "registry_update_posted"}}
     plan = objects.trial_plan(item)
     by = {c["predicate"]: c for c in plan["claims"]}
-    assert by["trial.test_drugs"]["value"] == {"drugs": [{"object_id": "drug:dev_code:HMPL306", "name": "HMPL-306 Regimen"}],
+    assert by["trial.test_drugs"]["value"] == {"drugs": [{"object_id": "drug:dev_code:HMPL306", "name": "HMPL-306"}],
                                                "arm_unknown": False}
     assert by["trial.conditions"]["value"] == [{"object_id": "condition:mesh:D015470", "term": "Leukemia, Myeloid, Acute"}]
     assert by["trial.first_posted"]["value"] == "2024-04-26" and by["trial.first_posted"]["event_date"] == "2024-04-26"

@@ -39,9 +39,24 @@ def counts(engine=None) -> dict:
             "SELECT count(*) FROM (SELECT subject_id FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY subject_id "
             "HAVING count(DISTINCT predicate) = 2) t"), {"p": ["trial.sponsor", "trial.test_drugs"]}).scalar_one()
         graph = _graph(conn)
-    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "trials_linked": int(linked),
+        drug_total = int(kinds.get("drug", 0))
+        excluded = _drugs_excluded(conn)
+    kinds["drug"] = drug_total - excluded["either"]  # 药多少个＝药对象总数 − 判成"不是药名"的 − 已并到别的对象上的（产品 12-01 夜）
+    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
             "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": graph}
+
+
+def _drugs_excluded(conn) -> dict:
+    """不计入"药多少个"的药对象：最新一条 drug.name_check 判不是药名的；最新一条 drug.identity 已并到别的药对象上的（锚点是对象）。两种都有的只减一次。"""
+    row = conn.execute(text(
+        "WITH latest AS (SELECT DISTINCT ON (subject_id, predicate) subject_id, predicate, value FROM atlas_claims "
+        "WHERE predicate IN ('drug.name_check', 'drug.identity') ORDER BY subject_id, predicate, claim_id DESC), "
+        "f AS (SELECT subject_id, (predicate = 'drug.name_check' AND value->>'verdict' = 'not_drug_name') AS no_drug, "
+        "(predicate = 'drug.identity' AND value->>'status' = 'matched' AND value->'anchor'->>'type' = 'object') AS merged FROM latest) "
+        "SELECT count(DISTINCT subject_id) FILTER (WHERE no_drug) AS not_drug_name, count(DISTINCT subject_id) FILTER (WHERE merged) AS merged, "
+        "count(DISTINCT subject_id) FILTER (WHERE no_drug OR merged) AS either FROM f")).mappings().one()
+    return {k: int(v or 0) for k, v in row.items()}
 
 
 GRAPH_KINDS = ("drug", "gene", "disease", "pathway")

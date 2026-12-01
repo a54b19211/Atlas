@@ -234,7 +234,9 @@ scripts/atlas.sh run core_engine.graph_query adhoc --file q.cypher     # 临场�
 
 ## 药对象返工（M52）
 
-- `scripts/atlas.sh run core_engine.drug_recheck old-route [--apply]`：只出现在 trial.studies、不在任何试验组药里的药对象，用 M10 规则重判；M10 什么都不建的写 `drug.name_check`（不计入药数），建成别的写法的只记 other_spelling。默认只读。
-- `... drug_recheck dirty-codes`：只列研发代号对象里看着不干净的，不写。
-- `... drug_recheck merge-known [--apply]`：按 `ontology/drug_merges.json` 合并药对象（来路 reviewed）；人工复核过的药不会被 `drug_identity resolve` 盖掉。
+- `scripts/atlas.sh run core_engine.drug_recheck merge-rule [--apply]`：只出现在 trial.studies 的老路子药，去掉剂型和剂量后名字和 M10 建的对象完全相同才并（`drug.identity`，step=merge_rule，原对象留着）；不相同的只列出来。默认只读。
+- `... drug_recheck name-judge [--run]`：按名字建的药对象各问一次自建模型"是不是一个具体的药名"，记 `drug.name_check`（drug_name / not_drug_name / unsure，标模型判定）；`ontology/drug_name_words.json` 的短词表直接判。不带 `--run` 只数调用次数。`sample --n 100 --out 文件.csv` 抽样给人看。
+- `... drug_recheck tidy-names [--apply]`：研发代号对象的名字去剂型、剂量后缀（编号不动；--apply 会改 `atlas_objects.name`，旧值在输出里留底）。`possible-same` 记"可能是同一个，待人核"（MIL62/MIL162），`dirty-codes` 只列清单。
+- `... core_engine.drug_approval run --confirm-quiet [--apply]`：读 fabric 里的化学药品目录集，用英文药名对药对象，记 `drug.approval_no`。读之前同全球试验：确认不在写库时段、禁读标记文件。
+- "药多少个"＝药对象总数 − 判成"不是药名"的 − 已并到别的对象上的，在 `/api/inventory/counts` 里（`drugs_detail` 有各项）。
 - NCI 术语库、ChEMBL 放 `/data/reference/`（`ontology/drug_identity.json` 的 `pubdb.base_dir`），用 `core_engine.public_db import --file` 读本地文件。
