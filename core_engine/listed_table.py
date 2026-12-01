@@ -2,7 +2,7 @@
 
   python -m core_engine.listed_table 表.tsv [--out ontology/listed_pharma.json] [--version l1.20261202.1]
 
-只改文件里的 version 和 orgs；builtin_categories（原来在采的 183 家港股、35 个美股的类别，人写）和未核名单保留。
+只改文件里的 version 和 orgs（行上人加的 news_page 按交易所+代码带过去）；builtin_categories（原来在采的 183 家港股、35 个美股的类别，人写）和未核名单保留。
 同一个 (交易所, 代码) 出现两行：先报冲突、不写文件、退出码 3，不静默去重；产品定了以后删掉多的行，或临时加 --keep-first
 （留先出现的那行，冲突照样报）。
 --review 复核表.tsv：两栏，代码（code、代码）和类别（category、类别、复核后类别），可有交易所栏；用复核后的类别，并把这家的"未核"标注去掉。
@@ -186,6 +186,10 @@ def main(argv=None) -> int:
         orgs = [o for o in orgs if not ((o["exchange"], o["code"]) in seen or seen.add((o["exchange"], o["code"])))]
     out = Path(args.out)
     old = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+    news = {(o["exchange"], o["code"]): o["news_page"] for o in old.get("orgs", []) if o.get("news_page")}  # M64：人加的新闻栏目，表里没有，原样带过
+    for o in orgs:
+        if (o["exchange"], o["code"]) in news:
+            o["news_page"] = news[(o["exchange"], o["code"])]
     keep = old.get("builtin_categories", {})
     unreviewed = old.get("builtin_category_unreviewed") or {m: sorted(c) for m, c in keep.items()}
     data = {"version": args.version, "description": "上市药企名单：人写，不用模型猜", "orgs": orgs, "builtin_categories": keep,

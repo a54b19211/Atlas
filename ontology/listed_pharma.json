@@ -1,5 +1,5 @@
 {
-  "version": "l1.20261202.5",
+  "version": "l1.20261202.6",
   "description": "上市药企名单：人写，不用模型猜",
   "orgs": [
     {
@@ -2321,6 +2321,21 @@
       "subsidiaries": [],
       "source": "product_table",
       "source_note": "U1 cik、代码＝SEC submissions（https://data.sec.gov/submissions/CIK0001778016.json，实测，查看日期 2026-12-01），公司名 NovaBridge Biosciences，曾用名 I-Mab（2019-07 至 2025-10），按曾用名对上｜name_cn 暂用识别名，待核",
+      "category_note": "按名称初分，未核"
+    },
+    {
+      "name_cn": "英矽智能",
+      "name_en": "InSilico Medicine",
+      "aliases": [],
+      "exchange": "HKEX",
+      "code": "03696",
+      "category": "药企",
+      "cik": null,
+      "hkex_stock_id": 1000285671,
+      "cninfo_org_id": null,
+      "subsidiaries": [],
+      "source": "product_table",
+      "source_note": "披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；按英文名 InSilico Medicine 查，返回 code 03696、披露易显示名 INSILICO、stockId 1000285671｜name_cn 暂用识别名，待核",
       "category_note": "按名称初分，未核"
     }
   ],

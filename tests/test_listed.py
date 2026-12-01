@@ -206,3 +206,15 @@ def test_the_real_file_has_a_news_page_for_the_trial_companies():
     assert len(pages) == 10
     assert pages["上海复星医药（集团）股份有限公司"]["body"] == "title_only" and pages["再鼎医药"]["body"] == "title_only"
     assert pages["康方生物"]["skip"] and pages["信达生物"]["mode"] == "rss"
+
+
+def test_a_hand_added_news_page_survives_a_reconversion(tmp_path):
+    head = "\t".join(TABLE) + "\n"
+    table = tmp_path / "t.tsv"
+    table.write_text(head + "\t".join(table_row(row="1", exchange="SSE", code="600276", name_cn="恒瑞")[k] for k in TABLE) + "\n",
+                     encoding="utf-8")
+    page = {"url": "https://x.com/news", "mode": "static", "body": "store"}
+    out = tmp_path / "listed.json"
+    out.write_text(json.dumps({"orgs": [{"exchange": "SSE", "code": "600276", "news_page": page}], "builtin_categories": {}}), encoding="utf-8")
+    assert listed_table.main([str(table), "--out", str(out), "--version", "l1.20261202.9"]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["orgs"][0]["news_page"] == page
