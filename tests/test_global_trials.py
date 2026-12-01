@@ -242,3 +242,23 @@ def test_outside_sponsor_judged_china_is_flagged_needs_review_and_not_counted_ch
     assert h["sponsor_country"]["status"] == "需复核" and h["sponsor_country"]["is_china"] is False
     with gengine.begin() as conn:
         assert conn.execute(text("SELECT count(*) FROM atlas_sponsors")).scalar() == 0  # 申办方表不动
+
+
+def test_no_country_writes_trials_without_asking_model_and_max_batches_stops_early(gengine, cfg, monkeypatch):
+    """12-02（M68）：--no-country 只写试验对象和说法，不问模型、不写 org.country；--max-batches 写满 N 批就停，余下的下次接着写。"""
+    class Boom(Model):
+        def __call__(self, *a, **k):
+            raise AssertionError("no-country 时不该问模型")
+
+    monkeypatch.setattr(census, "ask_country", Boom())
+    gt.scan_full(gengine, cfg, confirm=True, sleep=lambda s: None, fetch=Fabric([
+        [item("NCT30000001", sponsor="Zeta Global Inc"), item("NCT30000002", sponsor="Hanzhou Newco")],
+        [item("NCT30000003", sponsor="Other Newco")]]))
+    cfg["apply_batch"] = 1
+    first = gt.apply(gengine, cfg, countries=False, max_batches=2)
+    assert (first["applied"], first["pending_apply"]) == (2, 1)
+    rest = gt.apply(gengine, cfg, countries=False)
+    assert (rest["applied"], rest["pending_apply"], rest["trials"]) == (1, 0, 3)
+    assert "trial.sponsor" in [p for p, _ in claims_of(gengine, "NCT30000003")]
+    with gengine.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate = 'org.country'")).scalar() == 0

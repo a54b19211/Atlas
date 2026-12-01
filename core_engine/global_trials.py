@@ -421,11 +421,15 @@ def country_claims(engine, plans: list[dict], ask=None) -> dict:
     return out
 
 
-def apply(engine, cfg: dict | None = None, redo: bool = False, ask=None) -> dict:
+def apply(engine, cfg: dict | None = None, redo: bool = False, ask=None, countries: bool = True,
+          max_batches: int = 0) -> dict:
     """暂存 → 对象和说法。可中断可接着做（按 nct 翻页）；不读 fabric。
-    申办方国家：普查盘外的申办方问模型（缓存里有的不再问），追加 org.country 说法（标 review_status、via=global）。"""
+    申办方国家：普查盘外的申办方问模型（缓存里有的不再问），追加 org.country 说法（标 review_status、via=global）。
+    countries=False（命令行 --no-country）：只写试验对象和它们的说法，不问模型、不写 org.country——
+    12-02 产品按 M68 定：模型判的国别只出候选、等人核，改好之前写对象册先不带国别。
+    max_batches>0：写满这么多批就停（先写一小批核一遍用）。"""
     cfg = cfg or load_config()
-    last, done, added, skipped = "", 0, 0, 0
+    last, done, added, skipped, batches = "", 0, 0, 0, 0
     while True:
         with engine.connect() as conn:
             rows = conn.execute(text(
@@ -441,7 +445,7 @@ def apply(engine, cfg: dict | None = None, redo: bool = False, ask=None) -> dict
                 plans.append(plan)
             else:
                 skipped += 1
-        by_org = country_claims(engine, plans, ask)
+        by_org = country_claims(engine, plans, ask) if countries else {}
         for p in plans:
             c = by_org.get(p["org"]["object_id"]) if p.get("org") else None
             if c:
@@ -452,6 +456,9 @@ def apply(engine, cfg: dict | None = None, redo: bool = False, ask=None) -> dict
                          {"n": [r["nct"] for r in rows]})
         done += len(rows)
         last = rows[-1]["nct"]
+        batches += 1
+        if max_batches and batches >= max_batches:
+            break
     out = {"applied": done, "claims_added": added, "skipped": skipped}
     out.update(mark_census(engine))
     out.update(summary(engine, cfg))
@@ -537,6 +544,9 @@ def main(argv=None) -> int:
     s.add_argument("--resume", action="store_true")
     a = sub.add_parser("apply")
     a.add_argument("--redo", action="store_true")
+    a.add_argument("--no-country", action="store_true",
+                   help="只写试验对象，不问模型判申办方国别（M68：模型判的国别只出候选）")
+    a.add_argument("--max-batches", type=int, default=0, help="写满 N 批就停（先写一小批核一遍用）")
     u = sub.add_parser("update")
     u.add_argument("--confirm-quiet", action="store_true")
     sub.add_parser("status")
@@ -546,7 +556,7 @@ def main(argv=None) -> int:
         if args.cmd == "scan":
             out = scan_full(engine, cfg, args.confirm_quiet, args.resume)
         elif args.cmd == "apply":
-            out = apply(engine, cfg, args.redo)
+            out = apply(engine, cfg, args.redo, countries=not args.no_country, max_batches=args.max_batches)
         elif args.cmd == "update":
             out = update(engine, cfg, args.confirm_quiet)
         else:
