@@ -1,5 +1,5 @@
 {
-  "version": "l1.20261202.6",
+  "version": "l1.20261202.7",
   "description": "上市药企名单：人写，不用模型猜",
   "orgs": [
     {
@@ -59,8 +59,8 @@
         "url": "https://www.fosunpharma.com/news/dynamic.html",
         "mode": "browser",
         "detail_mode": "static",
-        "body": "title_only",
-        "note": "官网法律声明：得到书面许可之后方能使用本网站材料（12-02 产品裁定：只记标题、日期、链接，不存正文）"
+        "body": "store",
+        "note": "主人 12-02 告知已取得官方许可，原件待归档"
       }
     },
     {
@@ -1425,8 +1425,8 @@
         "url": "https://www.zailaboratory.com/press/",
         "mode": "browser",
         "detail_mode": "static",
-        "body": "title_only",
-        "note": "官网条款：只能为了解或购买产品而使用，不得为其他目的使用、复制、分发（12-02 产品裁定：只记标题、日期、链接，不存正文）"
+        "body": "store",
+        "note": "主人 12-02 告知已取得官方许可，原件待归档"
       }
     },
     {

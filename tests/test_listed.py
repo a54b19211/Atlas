@@ -204,7 +204,7 @@ def test_the_real_file_has_a_news_page_for_the_trial_companies():
     data = listed.load()
     pages = {r["name_cn"]: r["news_page"] for r in data["orgs"] if r.get("news_page")}
     assert len(pages) == 10
-    assert pages["上海复星医药（集团）股份有限公司"]["body"] == "title_only" and pages["再鼎医药"]["body"] == "title_only"
+    assert pages["上海复星医药（集团）股份有限公司"]["body"] == "store" and pages["再鼎医药"]["body"] == "store"  # 12-02 主人告知已取得官方许可
     assert pages["康方生物"]["skip"] and pages["信达生物"]["mode"] == "rss"
 
 
