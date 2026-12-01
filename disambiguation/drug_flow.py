@@ -15,6 +15,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from core_engine.objects import _tail_regex, find_dev_codes, load_drug_words, normalize_name
+from disambiguation import name_gate
 from disambiguation.models import (
     STATUS_AMBIGUOUS, STATUS_AUTO_MATCHED, STATUS_NEW_ENTITY, CandidateEntity, DisambiguationResult,
 )
@@ -253,6 +254,16 @@ def _merge_same_drug(allhits: list[dict], keys: set[str], idx: DrugIndex, cfg: d
     return keys, {"rule": rule, "main": nodes[0], "nodes": nodes, "names": [idx.skel_name.get(n) or n for n in nodes]}
 
 
+def _library_gate(idx: DrugIndex, hit: dict) -> str:
+    """名字或别名对上的命中，对面是不是药：NCI 概念要有药类语义类型，名字本身不能是剂量/给药方式/组别/对照/药类名。"""
+    if hit["via"] not in ("alias", "alias_stripped"):
+        return ""
+    if hit["ns"] == "ncit" and not name_gate.ncit_ok(idx.ncit_info.get(hit["anchor"]["code"], {}).get("semantic")):
+        return "NCI 里这是个非药概念：" + "、".join(idx.ncit_info.get(hit["anchor"]["code"], {}).get("semantic") or ["没有类型"])
+    r = name_gate.garbage_reason(hit["name"], "library")
+    return f"对面的名字不是药名（{r}）" if r else ""
+
+
 # ── 一个名字走完 ──────────────────────────────────────────────────────
 def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | None = None) -> dict:
     """obj：{object_id, name, id_scheme, id_value}；ctx：{aliases, tumor, text}。
@@ -260,7 +271,8 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
     words = words or load_drug_words()
     oid = obj["object_id"]
     names = [n for n in dict.fromkeys([obj.get("name") or "", obj.get("id_value") if obj.get("id_scheme") == "name" else ""]) if n]
-    aliases = [a for a in ctx.get("aliases") or [] if a]
+    # 名字门（M68，12-02）：登记库别名栏里的叫法本身不是药名（剂量、给药方式、组别、对照、药类、复方……）的不拿来对
+    aliases = [a for a in ctx.get("aliases") or [] if a and not name_gate.garbage_reason(a, "own")]
     raw_all = names + aliases
     codes = []
     for n in raw_all + ([obj["id_value"]] if obj.get("id_scheme") == "dev_code" else []):
@@ -294,6 +306,18 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
                 allhits += extra
                 break
 
+    # 字典或底图一侧的垃圾名字、不是药的概念，不许当连接目标（名字、别名对上的才查；编号对上的不过这道门）
+    dropped = []
+    kept = []
+    for h in allhits:
+        why = _library_gate(idx, h)
+        if why:
+            dropped.append((h, why))
+        else:
+            kept.append(h)
+    allhits = kept
+    gate_cands = [{"kind": h["ns"], "ref": h["key"], "name": h["name"], "why_not_auto": "gate_library", "why": why} for h, why in dropped]
+
     chosen, step, also, ambiguous = None, "none", [], None
     for ns in NS_ORDER:                                          # "已核实才自动认"的门：库里的命中都是已核实的
         keys = {h["key"] for h in allhits if h["ns"] == ns and h["verified"]}
@@ -322,6 +346,18 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
             ident["merge_candidate"] = merge_info
         return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
 
+    if chosen and chosen["via"] in ("alias", "alias_stripped"):  # 我们这边的名字本身不像一个具体的药名：不自动连，出候选
+        bad = next(((n, r) for n in names for r in [name_gate.garbage_reason(n, "own")] if r), None)
+        if bad:
+            candidates.append({"kind": chosen["ns"], "ref": chosen["key"], "name": chosen["name"], "why_not_auto": "gate_name", "why": bad[1]})
+            ident = _identity("human", {"type": "human"}, "gate", f"名字不像一个具体的药名（{bad[1]}），不自动连，出候选", chosen["name"], candidates)
+            ident["gate"] = {"side": "own", "reason": bad[1], "version": name_gate.load_gate()["version"]}
+            return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
+    if not chosen and not ambiguous and dropped:  # 能对上的都是垃圾名字或不是药的概念：只出候选
+        why = dropped[0][1]
+        ident = _identity("human", {"type": "human"}, "gate", f"对面不是药（{why}），不当连接目标，出候选", dropped[0][0]["name"], candidates + gate_cands)
+        ident["gate"] = {"side": "library", "reason": why, "version": name_gate.load_gate()["version"]}
+        return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
     if chosen:
         step = "strong_id" if chosen["via"] in ("public_id", "code") else "alias_exact"
         stripped = chosen["via"] == "alias_stripped"

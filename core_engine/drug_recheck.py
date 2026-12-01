@@ -157,7 +157,7 @@ def name_judge(engine, run: bool = False, limit: int | None = None, ask=None) ->
     words = load_drug_words()
     with engine.begin() as conn:
         scope = name_scope(conn)
-    todo = [r for r in scope if not r["judged"]]
+    todo = [r for r in scope if not r["judged"] or (r["judged"] or {}).get("verdict") == "unchecked"]  # "还没核"的不算判过
     direct = [r for r in todo if short_list_hit(r["name"], words)]
     direct_ids = {r["object_id"] for r in direct}
     asked = [r for r in todo if r["object_id"] not in direct_ids][: limit or None]

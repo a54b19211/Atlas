@@ -15,8 +15,9 @@ def make_index() -> DrugIndex:
     idx.pairs.update({"CHEMBL2": ("CHEMBL2", ["CHEMBL2", "DRUGBANK:DB00072"]), "DRUGBANK:DB00072": ("CHEMBL2", ["CHEMBL2", "DRUGBANK:DB00072"])})
     idx.ncit_names.update({"apatinib": {"C152237"}, "rivoceranib": {"C152237"}, "gc101": {"C777"}, "trastuzumab": {"C1647"}})
     idx.ncit_compact["GC101"] = {"C777"}
-    idx.ncit_info.update({"C152237": {"name": "Rivoceranib", "definition": "A VEGFR2 inhibitor", "parents": ["VEGFR2 Inhibitor"], "semantic": []},
-                          "C777": {"name": "GC101", "definition": "Autologous tumor infiltrating lymphocytes for cancer", "parents": ["Cell Therapy"], "semantic": []}})
+    idx.ncit_info.update({"C152237": {"name": "Rivoceranib", "definition": "A VEGFR2 inhibitor", "parents": ["VEGFR2 Inhibitor"], "semantic": ["Pharmacologic Substance"]},
+                          "C777": {"name": "GC101", "definition": "Autologous tumor infiltrating lymphocytes for cancer", "parents": ["Cell Therapy"], "semantic": ["Pharmacologic Substance"]}})
+    idx.ncit_info["C1647"] = {"name": "Trastuzumab", "definition": "", "parents": [], "semantic": ["Immunologic Factor"]}
     idx.legacy["skb571"] = [{"dict_id": 5, "name": "SKB571"}]
     return idx
 
@@ -155,3 +156,32 @@ def test_dosage_form_is_recorded_on_the_identity_and_never_changes_the_name_or_t
     assert drug_flow.strip_forms("Trastuzumab deruxtecan", CFG, CFG["salt_words"]) == ""  # 偶联药后缀不收
     assert drug_flow.strip_forms_detail("Mitoxantrone Hydrochloride Liposome", CFG, CFG["salt_words"]) == ("Mitoxantrone", ["liposome"], ["hydrochloride"])
     assert not {"vedotin", "deruxtecan", "pegol", "pegylated", "lutetium"} & set(CFG["form_tail_words"] + CFG["form_head_words"] + CFG["salt_words"])
+
+
+# ── 名字门（M68，12-02 抽检不过关后）────────────────────────────────────
+from disambiguation import name_gate  # noqa: E402
+
+
+def test_name_gate_stops_the_spot_check_garbage_and_lets_real_names_through():
+    for bad in ("q21d", "0.02mg/kg", "0.5mL Intramuscular Injection", "group 1", "group ii", "solution for injection", "intravenous drip",
+                "A hydrogel containing erythropoietin", "PASI 75 n(%) subcutaneously at Week 12", "NSAIDS", "VKA", "Opioid based protocol",
+                "Cetuximab/Gemcitabine", "standard of care"):
+        assert name_gate.garbage_reason(bad), bad
+    for good in ("taxol", "Imatinib Mesylate", "Trastuzumab", "Mitoxantrone Liposome", "A-005", "PPI-1011", "ARM011", "Truvada (FTC & Tenofovir)", "Water for injection"):
+        assert name_gate.garbage_reason(good) == "", good
+    assert name_gate.garbage_reason("Truvada / Descovy", "library") == ""  # 字典那边复方药本来就有名字
+
+
+def test_ncit_non_drug_concepts_are_never_a_link_target_and_garbage_own_names_never_auto_link():
+    assert name_gate.ncit_ok(["Pharmacologic Substance"]) and not name_gate.ncit_ok(["Gene or Genome"]) and not name_gate.ncit_ok(["Classification"])
+    idx = make_index()
+    idx.ncit_names["solution for injection"] = {"C42945"}
+    idx.ncit_info["C42945"] = {"name": "Injectable Solution Dosage Form", "definition": "", "parents": [], "semantic": ["Biomedical or Dental Material"]}
+    r = run("solution for injection", idx=idx)["identity"]
+    assert r["status"] == "human" and r["step"] == "gate" and r["gate"]["side"] == "library"  # 对面不是药
+    idx.skel_names["taxol"] = {"CHEMBL428647"}
+    assert run("q21d", {"aliases": ["Taxol"], "tumor": None, "text": ""}, idx=idx)["identity"]["step"] == "gate"  # 给药计划写法借了别名也不连
+    assert run("NSAIDS", {"aliases": ["Taxol"], "tumor": None, "text": ""}, idx=idx)["identity"]["gate"]["side"] == "own"
+    assert run("taxol", idx=idx)["identity"]["status"] == "matched"
+    # 登记库别名栏里的垃圾叫法不拿来对
+    assert run("RMC-035", {"aliases": ["solution for injection"], "tumor": None, "text": ""}, idx=idx)["identity"]["status"] == "new"

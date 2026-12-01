@@ -200,3 +200,63 @@ def test_rule_merge_records_who_and_when_and_can_be_unmerged_without_deleting(ie
         assert inventory._drugs_excluded(conn)["merged"] == 0  # 药数立刻恢复
         n = conn.execute(text("SELECT count(*) FROM atlas_claims WHERE subject_id='drug:name:acetaminophen tablets' AND predicate='drug.identity'")).scalar()
         assert n == 2  # 原来那条还在，只追加
+
+
+def test_random_batch_is_seeded_not_the_first_n_and_spot_record_gates_the_tiers(tmp_path):
+    items = [(f"drug:name:{i:03d}", i) for i in range(100)]
+    a, b = di.random_batch(items, 10, 1), di.random_batch(items, 10, 1)
+    assert a == b and a != items[:10] and di.random_batch(items, 10, 2) != a and len(di.random_batch(items, None, 1)) == 100
+    f = tmp_path / "spot.jsonl"
+    assert di.tiers_passed(f) == set()
+    di.spot_record("exact", 200, 1, "甲", "g1", f)
+    di.spot_record("stripped", 200, 3, "甲", "g1", f)
+    assert di.tiers_passed(f) == {"exact"}  # 每层连错不超过 1 条才算过
+    di.spot_record("stripped", 200, 0, "乙", "g1", f)
+    assert di.tiers_passed(f) == {"exact", "stripped"}
+
+
+def test_unpassed_tiers_write_candidates_instead_of_auto_links(ieng):
+    with ieng.connect() as conn:
+        idx = di.load_index(conn)
+        drugs, _ = di.drugs_from_atlas(conn, CFG)
+    res = di.resolve_many(drugs, idx, CFG)
+    assert di.write_identity(ieng, res, passed={"hard_id"}) >= 1
+    with ieng.connect() as conn:
+        v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity'")).scalar()
+    assert v["status"] == "human" and v["step"] == "pending_spot_check"  # 整名全等的层抽检没过：只出候选
+
+
+def test_revoke_gate_is_append_only_records_who_when_rule_and_screen_new_classifies(ieng):
+    from core_engine import judgments as J
+
+    with ieng.begin() as conn:
+        for oid, name in (("drug:name:q21d", "q21d"), ("drug:name:0.02mg/kg", "0.02mg/kg"), ("drug:name:newdrugy", "newdrugy")):
+            objects._upsert_object(conn, {"object_id": oid, "kind": "drug", "id_scheme": "name", "id_value": name, "name": name})
+        td = [{"object_id": "drug:name:q21d", "name": "q21d"}]
+        objects._upsert_object(conn, {"object_id": "trial:nct:NCT00000009", "kind": "trial", "id_scheme": "nct", "id_value": "NCT00000009", "name": ""})
+        objects.append_claim(conn, {"subject_id": "trial:nct:NCT00000009", "predicate": "trial.drug_aliases", "method": "registry", "version_id": "v9", "quote": "x",
+                                    "value": {"items": [{"drug": "drug:name:q21d", "name": "q21d", "other_names": ["Trastuzumab"]}]}})
+        objects.append_claim(conn, {"subject_id": "trial:nct:NCT00000009", "predicate": "trial.test_drugs", "method": "registry", "version_id": "v9", "quote": "x",
+                                    "value": {"drugs": [*td, {"object_id": "drug:name:0.02mg/kg", "name": "0.02mg/kg"}, {"object_id": "drug:name:newdrugy", "name": "newdrugy"}], "arm_unknown": False}})
+        objects.append_claim(conn, {"subject_id": "drug:name:q21d", "predicate": "drug.identity", "method": "public_db", "version_id": None, "quote": "x",
+                                    "value": {"anchor": {"type": "skeleton", "node_ids": ["CHEMBL2"]}, "status": "matched", "step": "alias_exact", "via": "alias",
+                                              "reason": "r", "matched_name": "taxol", "candidates": [], "checks": {}}})
+        for oid in ("drug:name:0.02mg/kg", "drug:name:newdrugy"):
+            objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "method": "registry", "version_id": None, "quote": "x",
+                                        "value": {"anchor": {"type": "new"}, "status": "new", "step": "none", "reason": "r", "matched_name": "", "candidates": [], "checks": {}}})
+    plan = di.screen_new(ieng)
+    assert plan["classes_if_all"]["not_drug_name"] >= 1 and plan["classes_if_all"]["unchecked"] >= 1 and plan["claims_added"] == 0
+    with pytest.raises(ValueError):
+        di.screen_new(ieng, apply=True)  # 不写是谁不许执行
+    done = di.screen_new(ieng, "执行人甲", apply=True, sample=2, seed=7)
+    assert done["batch"] == 2 and done["claims_added"] == 2 and done["sample"] == 2
+    dry = di.revoke_gate(ieng, CFG, "")
+    assert dry["revoke"] == 1 and dry["by_layer"]["exact"] == 1 and dry["claims_added"] == 0
+    out = di.revoke_gate(ieng, CFG, "执行人甲", apply=True)
+    assert out["claims_added"] == 1
+    with ieng.connect() as conn:
+        rows = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:q21d' AND predicate='drug.identity' ORDER BY claim_id")).scalars().all()
+    assert len(rows) == 2 and rows[0]["status"] == "matched"  # 原来那条还在
+    v = rows[1]
+    assert v["status"] == "human" and v["step"] == "gate" and v["by"] == "执行人甲" and v["at"] and v["rule"].startswith("drug_name_gate") and v["revoked_claim_id"]
+    assert J.pending(kind="drug_link", engine=ieng)["counts"]["drug_link"] >= 1  # 进 drug_link 清单

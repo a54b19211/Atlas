@@ -239,7 +239,15 @@ def summarize(res: dict[str, dict], drugs: list[dict], trials_of: dict, idx: Dru
                            for oid, r in res.items() if r["identity"]["status"] == "human"][:TOP_UNMATCHED]}
 
 
-def write_identity(engine, res: dict[str, dict]) -> int:
+def _pending_spot(i: dict) -> dict:
+    """整名全等、去盐后全等的层抽检还没过：只出候选（转人工，step=pending_spot_check），原来对上的当候选。"""
+    return {**i, "status": "human", "anchor": {"type": "human"}, "step": "pending_spot_check",
+            "reason": "整名全等和去盐后全等只算规则，抽检还没过，先出候选", "candidates": [*i.get("candidates", []), {
+                "kind": (i.get("anchor") or {}).get("type", ""), "ref": i.get("matched_name", ""), "name": i.get("matched_name", ""), "why_not_auto": "spot_check_pending"}][:10]}
+
+
+def write_identity(engine, res: dict[str, dict], passed: set[str] | None = None) -> int:
+    """passed：抽检过了的层（见 tiers_passed）。给了就按它办：整名全等、去盐后全等没过的层不写自动连，写候选。不给（None）不拦。"""
     added = 0
     with engine.begin() as conn:
         for oid, r in res.items():
@@ -247,6 +255,9 @@ def write_identity(engine, res: dict[str, dict]) -> int:
             if last.get("method") == "reviewed" or (last.get("value") or {}).get("step") in ("merge_rule", "extraction_fix"):
                 continue  # 人工复核过的、按规则并过的（drug_recheck merge-rule）不被自动结果盖掉
             i = r["identity"]
+            if passed is not None and i.get("status") == "matched" and ((i.get("via") == "alias" and "exact" not in passed)
+                                                                          or (i.get("via") == "alias_stripped" and "stripped" not in passed)):
+                i = _pending_spot(i)
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
                                          "version_id": None, "quote": (i.get("matched_name") or i["reason"])[:300]})
             for other in i.get("paired_with", []):
@@ -369,6 +380,182 @@ def spot_check(engine, n: int = SPOT_N, out: Path | None = None, seed: int = 202
             "out": str(out) if out else None}
 
 
+# ── 名字门：撤回已写的不合格自动连，和不写库的模拟抽检（M68，12-02）────────────
+def _now() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resolve_all(engine, cfg: dict):
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        idx = load_index(conn)
+        drugs, trials_of = drugs_from_atlas(conn, cfg)
+        old = {r["subject_id"]: r for r in latest_identities(conn, 1000000)}
+    return idx, drugs, trials_of, resolve_many(drugs, idx, cfg), old
+
+
+def random_batch(items: list, sample: int | None, seed: int) -> list:
+    """先一小批必须随机（产品 12-02）：按固定种子随机取 sample 个，不取前 N 个。sample 空＝全部。"""
+    import random
+
+    items = sorted(items, key=lambda x: x[0])
+    return items if not sample else sorted(random.Random(seed).sample(items, min(sample, len(items))), key=lambda x: x[0])
+
+
+def revoke_gate(engine, cfg: dict, by: str, apply: bool = False, sample: int | None = None, seed: int = 20261202) -> dict:
+    """整名全等、去盐后全等两级里，过不了名字门的已写连接撤成候选：追加一条 drug.identity（转人工，step=gate，带原来对上的当候选），
+    记谁（by）、哪天（at）、哪条规则（rule＝门的版本）、撤的是哪条（revoked_claim_id）。原来那条不改不删。硬编号和人工复核过的不碰。
+    不带 --apply 只预演。"""
+    from disambiguation import name_gate
+
+    if apply and not by.strip():
+        raise ValueError("--apply 要带 --by（谁执行的）")
+    idx, drugs, trials_of, res, old = _resolve_all(engine, cfg)
+    version = name_gate.load_gate()["version"]
+    todo, at = [], _now()
+    for oid, r in res.items():
+        i, o = r["identity"], old.get(oid)
+        if i.get("step") != "gate" or not o:
+            continue
+        ov = o["value"] or {}
+        if ov.get("status") != "matched" or o["method"] == "reviewed" or ov.get("step") in ("merge_rule", "extraction_fix", "review", "unmerge"):
+            continue
+        if ov.get("via") not in ("alias", "alias_stripped"):
+            continue
+        value = {**i, "by": by.strip(), "at": at, "rule": f"drug_name_gate {version}", "revoked_claim_id": o["claim_id"],
+                 "revoked_from": {"anchor": ov.get("anchor"), "matched_name": ov.get("matched_name"), "via": ov.get("via")}}
+        todo.append((oid, value, ov["via"], i["gate"]["side"], i["gate"]["reason"]))
+    total_todo = len(todo)
+    todo = random_batch(todo, sample, seed)
+    added = 0
+    if apply and todo:
+        with engine.begin() as conn:
+            for oid, value, *_ in todo:
+                added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": value, "method": "registry", "version_id": None,
+                                             "quote": value["reason"][:300]})
+    names = {d["object_id"]: d["name"] for d in drugs}
+    return {"revoke": len(todo), "revoke_total_if_all": total_todo, "sample": sample, "seed": seed, "by_layer": {"exact": sum(1 for t in todo if t[2] == "alias"), "stripped": sum(1 for t in todo if t[2] == "alias_stripped")},
+            "by_side": dict(Counter(t[3] for t in todo)), "by_reason": dict(Counter(t[4].split("：")[0] for t in todo).most_common(12)),
+            "claims_added": added, "dry_run": not apply, "gate_version": version,
+            "examples": [{"name": names.get(t[0]), "was": t[1]["revoked_from"]["matched_name"], "why": t[4][:50]} for t in todo[:25]],
+            "after": summarize(res, drugs, trials_of, idx)}
+
+
+NOT_DRUG_REASONS = ("只是剂量", "组别", "给药计划", "药类名", "对照、标准治疗")
+
+
+def screen_new(engine, by: str = "", apply: bool = False, sample: int | None = None, seed: int = 20261202) -> dict:
+    """12-02 新建的药对象（最新一条 drug.identity 是"新药"）过名字门，只追加地记 drug.name_check，不删：
+    是剂量、频次、组别、方案、药类的 → not_drug_name（原话还在试验上）；拿不准的（复方、说明性长句、疗效写法）→ unsure（进等人核清单）；
+    像药名的 → unchecked（还没核）。已经有判定（短词表、模型、人）的不重判。--sample N --seed S 随机取一小批。"""
+    from disambiguation import name_gate
+
+    if apply and not by.strip():
+        raise ValueError("--apply 要带 --by（谁执行的）")
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '300s'"))
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT i.subject_id AS oid, o.name, o.id_scheme FROM (SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims "
+            "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i JOIN atlas_objects o ON o.object_id = i.subject_id "
+            "WHERE i.value->>'status' = 'new' AND i.method <> 'reviewed' AND NOT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (subject_id) value FROM atlas_claims "
+            "WHERE predicate = 'drug.name_check' AND subject_id = i.subject_id ORDER BY subject_id, claim_id DESC) n WHERE n.value->>'verdict' <> 'unchecked') "
+            "LIMIT 500000"))]
+    version = name_gate.load_gate()["version"]
+    plan = []
+    for r in rows:
+        why = name_gate.garbage_reason(r["name"], "own")
+        if not why:
+            verdict = "unchecked"
+        elif why.startswith(NOT_DRUG_REASONS) and not (r["id_scheme"] == "dev_code" and why.startswith("只是剂量")):
+            verdict = "not_drug_name"
+        else:
+            verdict = "unsure"
+        if verdict == "not_drug_name" and find_dev_codes(r["name"]):
+            verdict = "unsure"  # 名字里带研发代号的是"药加说明"，不当垃圾，交人看
+        plan.append((r["oid"], {"verdict": verdict, "by": "name_gate", "reason": why or "名字像药名，还没核", "gate": version}, r["name"]))
+    total = Counter(p[1]["verdict"] for p in plan)
+    batch = random_batch(plan, sample, seed)
+    added, at = 0, _now()
+    if apply and batch:
+        with engine.begin() as conn:
+            for oid, value, name in batch:
+                added += append_claim(conn, {"subject_id": oid, "predicate": "drug.name_check", "method": "registry", "version_id": None,
+                                             "quote": name[:300], "value": {**value, "applied_by": by.strip(), "at": at}})
+    return {"new_objects": len(rows), "classes_if_all": {"not_drug_name": total["not_drug_name"], "unsure": total["unsure"], "unchecked": total["unchecked"]},
+            "batch": len(batch), "batch_classes": dict(Counter(p[1]["verdict"] for p in batch)), "sample": sample, "seed": seed,
+            "claims_added": added, "dry_run": not apply, "gate_version": version,
+            "examples_not_drug": [p[2] for p in batch if p[1]["verdict"] == "not_drug_name"][:15],
+            "examples_unsure": [p[2] for p in batch if p[1]["verdict"] == "unsure"][:15]}
+
+
+# ── 抽检结果记录：整名全等、去盐后全等要抽检过了才许自动连（M68，12-02）────────────
+AUDIT_FILE = Path("/data/atlas-audit/spot_check.jsonl")
+
+
+def spot_record(layer: str, sampled: int, wrong: int, by: str, gate_version: str = "", path: Path = AUDIT_FILE) -> dict:
+    """人判完一层的抽检表后记一笔：谁、哪天、抽了几条、错了几条。每层连错不超过 1 条算过。文件只追加。"""
+    if layer not in ("hard_id", "exact", "stripped", "merge_rule") or not by.strip():
+        raise ValueError("layer 要在 hard_id/exact/stripped/merge_rule 里，by 必填")
+    rec = {"layer": layer, "sampled": sampled, "wrong": wrong, "pass": wrong <= 1, "by": by.strip(), "at": _now(), "gate": gate_version}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def tiers_passed(path: Path = AUDIT_FILE) -> set[str]:
+    """每层最新一笔抽检记录过了的层。"""
+    last = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                last[r["layer"]] = r
+    return {k for k, r in last.items() if r["pass"]}
+
+
+def spot_check_simulated(engine, cfg: dict, n: int = SPOT_N, out: Path | None = None, seed: int = 20261202) -> dict:
+    """撤回和新门之后的抽检表（不写库）：重跑 resolve 的结果里，自动连上的各层每层随机抽 n 条；格式同 spot_check。规则并一层读库里现有的。"""
+    import csv
+    import random
+
+    idx, drugs, trials_of, res, old = _resolve_all(engine, cfg)
+    names = {d["object_id"]: d["name"] for d in drugs}
+    layers: dict[str, list] = {"hard_id": [], "exact": [], "stripped": [], "merge_rule": []}
+    for oid, r in res.items():
+        i = r["identity"]
+        if i["status"] != "matched":
+            continue
+        a = i["anchor"]
+        row = {"object_id": oid, "name": names[oid], "value": i, "anchor": a}
+        if i.get("via") in ("public_id", "code"):
+            layers["hard_id"].append(row)
+        elif i.get("via") == "alias":
+            layers["exact"].append(row)
+        elif i.get("via") == "alias_stripped":
+            layers["stripped"].append(row)
+    for oid, o in old.items():
+        if (o["value"] or {}).get("step") == "merge_rule" and (o["value"] or {}).get("status") == "matched":
+            with engine.connect() as conn:
+                nm = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id=:o"), {"o": oid}).scalar()
+            layers["merge_rule"].append({"object_id": oid, "name": nm, "value": o["value"], "anchor": o["value"].get("anchor") or {}})
+    rng, picked = random.Random(seed), []
+    for name, items in layers.items():
+        for r in sorted(rng.sample(items, min(n, len(items))), key=lambda x: x["object_id"]):
+            a, v = r["anchor"], r["value"]
+            picked.append({"layer": name, "object_id": r["object_id"], "name": r["name"], "matched_name": v.get("matched_name", ""),
+                           "anchor": a.get("object_id") or a.get("code") or a.get("chembl_id") or ",".join(a.get("node_ids", [])[:2]),
+                           "reason": v.get("reason", ""), "correct(是/否)": ""})
+    if out:
+        with Path(out).open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(picked[0]) if picked else ["layer"])
+            w.writeheader()
+            w.writerows(picked)
+    return {"layers": {k: {"total": len(v), "sampled": min(n, len(v))} for k, v in layers.items()}, "out": str(out) if out else None}
+
+
 # ── 命令行 ────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m core_engine.drug_identity")
@@ -391,6 +578,22 @@ def main(argv=None) -> int:
     sp = sub.add_parser("spot-check")
     sp.add_argument("--n", type=int, default=SPOT_N)
     sp.add_argument("--out")
+    sp.add_argument("--simulate", action="store_true", help="撤回前先看：重跑 resolve（不写库）后的各层抽样")
+    rg = sub.add_parser("revoke-gate")
+    rg.add_argument("--by", default="")
+    rg.add_argument("--apply", action="store_true")
+    rg.add_argument("--sample", type=int)
+    rg.add_argument("--seed", type=int, default=20261202)
+    sn = sub.add_parser("screen-new")
+    sn.add_argument("--by", default="")
+    sn.add_argument("--apply", action="store_true")
+    sn.add_argument("--sample", type=int)
+    sn.add_argument("--seed", type=int, default=20261202)
+    sr = sub.add_parser("spot-record")
+    sr.add_argument("--layer", required=True)
+    sr.add_argument("--sampled", type=int, required=True)
+    sr.add_argument("--wrong", type=int, required=True)
+    sr.add_argument("--by", required=True)
     v = sub.add_parser("review")
     v.add_argument("--drug", required=True)
     v.add_argument("--anchor", required=True)
@@ -409,7 +612,16 @@ def main(argv=None) -> int:
         elif args.command == "review-list":
             out = review_list(engine)
         elif args.command == "spot-check":
-            out = spot_check(engine, args.n, Path(args.out) if args.out else None)
+            out = (spot_check_simulated(engine, cfg, args.n, Path(args.out) if args.out else None) if args.simulate
+                   else spot_check(engine, args.n, Path(args.out) if args.out else None))
+        elif args.command == "revoke-gate":
+            out = revoke_gate(engine, cfg, args.by, args.apply, args.sample, args.seed)
+        elif args.command == "screen-new":
+            out = screen_new(engine, args.by, args.apply, args.sample, args.seed)
+        elif args.command == "spot-record":
+            from disambiguation import name_gate
+
+            out = spot_record(args.layer, args.sampled, args.wrong, args.by, name_gate.load_gate()["version"])
         elif args.command == "review":
             out = review(engine, args.drug, args.anchor, args.evidence, args.by)
         elif args.command == "relink":
@@ -434,7 +646,7 @@ def main(argv=None) -> int:
             out = summarize(res, drugs, trials_of, idx)
             out["dry_run"] = dry
             if not dry:
-                out["claims_added"] = write_identity(engine, res)
+                out["claims_added"] = write_identity(engine, res, tiers_passed())
         out["db"] = engine.url.database
     except Exception as ex:  # 不打印连接串
         logger.error(f"[drug_identity] 失败：{type(ex).__name__}：{ex}")

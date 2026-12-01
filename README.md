@@ -48,6 +48,8 @@ scripts/atlas.sh run migration.migrate             # 按版本号顺序执行 mi
 
 认药、认公司等的总规矩见卡 M68。一句话：自动连只认硬编号、官方出处对子、人确认过的写法；其余只出候选，进"等人核"清单，由人决定。实现在 `core_engine/drug_identity.py`、`core_engine/drug_recheck.py`、`core_engine/companies.py`，自动连的抽检用 `core_engine.drug_identity spot-check`。
 
+认药的名字门（`ontology/drug_name_gate.json`、`disambiguation/name_gate.py`）：整名全等、去盐后全等两级，两头的名字都要先是"一个具体的药名"才比——剂量、给药方式、剂型、组别、给药计划、对照方案、药类名、复方、说明性长句不自动连，只出候选；NCI 里不是药类的概念、字典或底图里的垃圾名字不当连接目标。已写的不合格连接用 `drug_identity revoke-gate [--apply --by 谁] [--sample N --seed S]` 撤成候选（追加不删，记谁、哪天、哪条规则；先随机一小批，不取前 N 个）；`screen-new` 把新建药对象筛成不是药名/拿不准/还没核三类（只追加）；`spot-check [--simulate] --out` 出每层 200 条的抽检表，人判完用 `spot-record` 记结果，整名全等和去盐后全等的层记录过了（每层连错不超过 1 条）才许自动连。
+
 ## 人工判断（M60）
 
 人的判断是追加一条说法（`human.judgment`），读侧"最新一条算数"，所以不改旧数据。接口 `api/routers/judgments.py`，需要管理口令，复核人名随请求带上：
