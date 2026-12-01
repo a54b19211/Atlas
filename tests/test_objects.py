@@ -322,3 +322,13 @@ def test_cn_codes_second_round_12_01():
     assert codes("人细小病毒B19核酸检测") == [] and codes("人细小病毒（B19）注射液") == []   # 单独的 B19 照旧挡
     assert codes("肉毒毒素参比品NT101") == [] and codes("重组人FGF21-Fc融合蛋白") == [] and codes("基因修饰BCL11A增强子") == []
     assert codes("Senl_B19") == ["B19"]                                           # 没有汉字：照旧
+
+
+def test_dev_codes_d3s_001_and_hrs_4642_become_dev_code_objects():
+    """M10 补（12-01，M22 查出）：D3S-001（字母数字字母再连字符）、HRS -4642（连字符前多一个空格）以前抽不出，
+    试验药成了名称对象，对不上药审中心的突破性治疗名单。"""
+    codes = lambda n: [c for c, _ in objects.find_dev_codes(n)]  # noqa: E731
+    assert codes("D3S-001") == ["D3S001"] and codes("D3S-001胶囊") == ["D3S001"]
+    assert codes("HRS -4642") == ["HRS4642"] and codes("HRS-4642注射液") == ["HRS4642"]
+    assert _drug_ids("D3S-001") == ["drug:dev_code:D3S001"] and _drug_ids("HRS -4642") == ["drug:dev_code:HRS4642"]
+    assert codes("COVID -19") == [] and codes("mg -100") == [] and codes("IL -12") == []  # 常见的"词 -数字"不当代号
