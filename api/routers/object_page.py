@@ -15,10 +15,10 @@ def search(q: str = Query("", max_length=100), limit: int = Query(20, ge=1, le=5
 
 
 @router.get("/object")
-def object_(ref: str = Query(..., min_length=3, max_length=300), group: str | None = Query(None, max_length=20),
-            cursor: int | None = Query(None, ge=1), limit: int = Query(50, ge=1, le=100)):
+def object_(ref: str = Query(..., min_length=3, max_length=300), block: str | None = Query(None, pattern="^(own|about)$"), group: str | None = Query(None, max_length=20),
+            cursor: int | None = Query(None, ge=1), limit: int = Query(20, ge=1, le=100)):
     try:
-        out = object_page.page(ref, group, cursor, limit)
+        out = object_page.page(ref, block, group, cursor, limit)
     except Exception:  # noqa: BLE001
         raise HTTPException(503, "暂时打不开") from None
     if out is None:

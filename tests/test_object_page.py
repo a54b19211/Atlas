@@ -60,7 +60,7 @@ def make_client(monkeypatch, **fns):
 
 def test_routes(monkeypatch):
     c = make_client(monkeypatch, search=lambda q, limit: {"query": q, "exact": None, "candidates": []},
-                    page=lambda ref, group, cursor, limit: None if ref == "drug:name:none" else {"ref": ref})
+                    page=lambda ref, block, group, cursor, limit: None if ref == "drug:name:none" else {"ref": ref})
     assert c.get("/api/object-page/search", params={"q": "YL202"}).json()["query"] == "YL202"
     assert c.get("/api/object-page/object", params={"ref": "drug:name:none"}).status_code == 404
     assert c.get("/api/object-page/object", params={"ref": "drug:name:x"}).json() == {"ref": "drug:name:x"}

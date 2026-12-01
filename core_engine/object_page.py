@@ -17,7 +17,7 @@ import httpx
 from sqlalchemy import text
 
 TIMEOUT = "2s"
-PAGE = 50
+PAGE = 20
 TIMELINE_MAX = 100
 LINKS_PER_KIND = 20
 FABRIC_WAIT = 1.5  # 秒；Fabric 超过这个时间就放弃，条目写"原件暂时读不到"
@@ -50,6 +50,7 @@ PREDICATES = {
 }
 OTHER = ("其他记录", "其他")
 GROUP_ORDER = ("试验", "受理", "监管名单", "公司", "药", "其他")
+SHORT_LIST = {"btd": "突破性治疗", "priority": "优先审评", "data_protection": "数据保护", "conditional": "附条件批准"}
 LIST_LABEL = {"btd": "突破性治疗药物名单", "priority": "优先审评名单", "data_protection": "数据保护名单", "conditional": "附条件批准名单"}
 METHOD_LABEL = {"registry": "官方登记", "reviewed": "人复核的", "model": "模型判的"}
 COUNTRY = {"CN": "中国", "US": "美国", "JP": "日本", "KR": "韩国", "GB": "英国", "DE": "德国", "FR": "法国", "CH": "瑞士", "IN": "印度",
@@ -291,8 +292,66 @@ def _claim_row(r, own: bool, names: dict) -> dict:
             "collected_at": r["created_at"].isoformat() if r["created_at"] else None, "quote": r["quote"] or "", "value": r["value"]}
 
 
-def page(ref: str, group: str | None = None, cursor: int | None = None, limit: int = PAGE, engine=None, sources=fetch_sources) -> dict | None:
-    """一个对象的一页。ref 不存在返回 None。"""
+def display_names(conn, ids: list[str]) -> dict:
+    """列表里显示的名字：受理号后面带编号；监管事项后面带名单名和进名单日期，同名的几条才分得开。"""
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
+    base = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": ids}).all())
+    reg = [i for i in ids if i.startswith("regulatory:")]
+    extra = {}
+    if reg:
+        for s, v, d in conn.execute(text("SELECT subject_id, value #>> '{}', source_date FROM atlas_claims WHERE predicate = 'reg.list' AND subject_id = ANY(:i)"), {"i": reg}):
+            extra[s] = f"{SHORT_LIST.get(v, v)}，{_day(d)}" if d else SHORT_LIST.get(v, v)
+    out = {}
+    for i in ids:
+        name = base.get(i) or i.split(":")[-1]
+        if i in extra:
+            name = f"{name}（{extra[i]}）"
+        out[i] = shown(i, name) if i.startswith("application:") else name
+    return out
+
+
+def _block(conn, ref, where, params, by_name, own: bool, group, cursor, limit, skip_preds, sources) -> dict:
+    """一块说法（名下的，或别处说到它的）：各类各多少条、选中的一类的一页。翻页用说法编号做游标。"""
+    counts: dict = {}
+    if own:
+        if not by_name:
+            for p, n in conn.execute(text("SELECT predicate, count(*) FROM atlas_claims WHERE subject_id = :o GROUP BY 1"), {"o": ref}):
+                counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
+    else:
+        for p, n in conn.execute(text(f"SELECT c.predicate, count(*) FROM atlas_claims c WHERE {where} GROUP BY 1"), params):
+            counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
+    groups = [{"group": g, "label": g, "count": counts[g]} for g in GROUP_ORDER if g in counts]
+    chosen = group if group in counts else (groups[0]["group"] if groups else None)
+    rows = []
+    if chosen:
+        cond = "c.predicate = ANY(:gp)" if chosen != "其他" else "NOT (c.predicate = ANY(:known))"
+        gp = {"gp": [p for p in PREDICATES if label_of(p)[1] == chosen], "known": list(PREDICATES), "cur": cursor if cursor else 2 ** 62, "n": limit + 1}
+        if own:
+            rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE c.subject_id = :o AND {cond} AND c.predicate <> ALL(:skip) AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
+                                {**gp, "o": ref, "skip": list(skip_preds)}).mappings().all()
+        else:
+            rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE {where} AND {cond} AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
+                                {**params, **gp}).mappings().all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    names = display_names(conn, list({r["subject_id"] for r in rows})) if not own else {}
+    items = [_claim_row(r, own, names) for r in rows]
+    src = sources([i["version_id"] for i in items if i["version_id"]])
+    for i in items:
+        s = src.get(i["version_id"]) if i["version_id"] else None
+        i["source"] = s
+        i["source_missing"] = bool(i["version_id"]) and s is None
+    return {"count": sum(counts.values()), "groups": groups, "group": chosen,
+            "items": [{k: v for k, v in i.items() if k not in ("predicate", "version_id", "value", "group", "quote")} for i in items],
+            "cursor": rows[-1]["claim_id"] if more and rows else None}
+
+
+def page(ref: str, block: str | None = None, group: str | None = None, cursor: int | None = None, limit: int = PAGE, engine=None, sources=fetch_sources) -> dict | None:
+    """一个对象的一页。ref 不存在返回 None。
+    claims 分两块：own（记在它名下的）、about（别处说到它的），各有自己的数、分类和翻页。
+    block 指定时只回这一块（翻页、换类用），其余部分不重算。"""
     t0 = time.monotonic()
     limit = max(1, min(limit, 100))
     by_name = ref.startswith(NAME_ORG)
@@ -306,62 +365,30 @@ def page(ref: str, group: str | None = None, cursor: int | None = None, limit: i
                 return None
             obj = dict(obj)
         where, params = _scope(ref)
-        # 各类各多少条（名下 + 说到它的）：分组一次出
-        counts: dict = {}
-        if not by_name:
-            for p, n in conn.execute(text("SELECT predicate, count(*) FROM atlas_claims WHERE subject_id = :o GROUP BY 1"), {"o": ref}):
-                counts.setdefault(label_of(p)[1], [0, 0])[0] += n
-        for p, n in conn.execute(text(f"SELECT c.predicate, count(*) FROM atlas_claims c WHERE {where} GROUP BY 1"), params):
-            counts.setdefault(label_of(p)[1], [0, 0])[1] += n
-        groups = [{"group": g, "label": g, "count": sum(counts[g]), "own": counts[g][0], "about": counts[g][1]} for g in GROUP_ORDER if g in counts]
-        chosen = group if group in counts else (groups[0]["group"] if groups else None)
-        preds = [p for p in list(PREDICATES) + ["*"] if (label_of(p)[1] == chosen)] if chosen else []
-        own_rows, about_rows = [], []
-        if chosen:
-            known = list(PREDICATES)
-            cond = "c.predicate = ANY(:gp)" if chosen != "其他" else "NOT (c.predicate = ANY(:known))"
-            gparams = {"gp": preds, "known": known, "cur": cursor if cursor else 2 ** 62, "n": limit + 1}
-            if not by_name:
-                own_rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE c.subject_id = :o AND {cond} AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
-                                        {**gparams, "o": ref}).mappings().all()
-            about_rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE {where} AND {cond} AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
-                                      {**params, **gparams}).mappings().all()
-        merged = sorted([(r, True) for r in own_rows] + [(r, False) for r in about_rows], key=lambda x: -x[0]["claim_id"])
-        more = len(merged) > limit
-        merged = merged[:limit]
-        subj = list({r["subject_id"] for r, o in merged if not o})
-        names = {k: shown(k, v) for k, v in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": subj}).all()} if subj else {}
-        items = [_claim_row(r, o, names) for r, o in merged]
-        src = sources([i["version_id"] for i in items if i["version_id"]])
-        for i in items:
-            s = src.get(i["version_id"]) if i["version_id"] else None
-            i["source"] = s
-            i["source_missing"] = bool(i["version_id"]) and s is None
-        # 对不上的并排：名下同一类说法有两个以上不同的值（只追加，所以每多一条就是改过一次）
-        conflicts = _conflicts(conn, ref, src, sources) if not by_name else []
-        header = _header(conn, obj, by_name)
-        timeline = _timeline(conn, ref, where, params, by_name, sources)
-        links = _links(conn, obj, ref, where, params, by_name)
-        unmatched = _unmatched(conn, obj, ref, by_name, links)
-        graph = None if by_name else _graph(conn, ref)
-        total_own = sum(c[0] for c in counts.values())
-        total_about = sum(c[1] for c in counts.values())
-    return {"ref": ref, "kind": obj["kind"], "kind_label": KIND_LABEL.get(obj["kind"], "其他"), "name": obj["name"] or obj["id_value"],
-            "header": header,
-            "claims": {"total": total_own + total_about, "own": total_own, "about": total_about, "groups": groups, "group": chosen,
-                       "items": [{k: v for k, v in i.items() if k not in ("predicate", "version_id", "value", "group", "quote")} for i in items],
-                       "conflicts": conflicts, "cursor": merged[-1][0]["claim_id"] if more and merged else None},
-            "timeline": timeline, "links": links, "graph": graph, "unmatched": unmatched,
-            "took_ms": int((time.monotonic() - t0) * 1000)}
+        conflicts, conflict_preds = ([], []) if by_name else _conflicts(conn, ref, sources)
+        out = {"ref": ref, "kind": obj["kind"], "kind_label": KIND_LABEL.get(obj["kind"], "其他"), "name": obj["name"] or obj["id_value"]}
+        blocks = {}
+        for b in ("own", "about"):
+            if block in (None, b):
+                blocks[b] = _block(conn, ref, where, params, by_name, b == "own", group if block == b else None, cursor if block == b else None, limit,
+                                   conflict_preds if b == "own" else [], sources)
+        out["claims"] = {**blocks, "conflicts": conflicts}
+        if block is None:
+            links = _links(conn, obj, ref, where, params, by_name)
+            out.update(header=_header(conn, obj, by_name), timeline=_timeline(conn, ref, where, params, by_name, sources), links=links,
+                       graph=None if by_name else _graph(conn, ref), unmatched=_unmatched(conn, obj, ref, by_name, links))
+    out["took_ms"] = int((time.monotonic() - t0) * 1000)
+    return out
 
 
-def _conflicts(conn, ref, src_cache, sources) -> list[dict]:
+def _conflicts(conn, ref, sources):
+    """(并排块, 这些说法名)：名下同一类说法有两个以上不同的值。这些说法在名下的表格里不再重复出现。"""
     rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE c.subject_id = :o AND c.predicate IN "
                              "(SELECT predicate FROM atlas_claims WHERE subject_id = :o GROUP BY 1 HAVING count(*) > 1) ORDER BY c.claim_id DESC LIMIT 200"), {"o": ref}).mappings().all()
     by: dict = {}
     for r in rows:
         by.setdefault(r["predicate"], []).append(r)
-    out = []
+    out, preds = [], []
     for p, rs in by.items():
         if len({json.dumps(r["value"], sort_keys=True, ensure_ascii=False) for r in rs}) < 2:
             continue
@@ -373,13 +400,14 @@ def _conflicts(conn, ref, src_cache, sources) -> list[dict]:
             its.append({**{x: row[x] for x in ("claim_id", "label", "text", "method_label", "model_judged", "event_date", "source_date", "collected_at")},
                         "source": s, "source_missing": bool(r["version_id"]) and s is None, "latest": k == 0})
         out.append({"label": label_of(p)[0], "items": its})
-    return out
+        preds.append(p)
+    return out, preds
 
 
 def _header(conn, obj, by_name) -> dict:
     aliases, ids, flags = [], [], []
     if by_name:
-        flags.append({"text": "按名字汇集：对象册里还没有这家公司的对象，下面是写着这个名字的受理号和监管事项", "tone": "warn"})
+        flags.append({"text": "这家公司在库里还不是一个对象，下面是按名字汇集的：写着这个名字的受理号和监管事项", "tone": "warn"})
         return {"aliases": [], "ids": [], "flags": flags, "merged": []}
     ref = obj["object_id"]
     if obj["id_scheme"] in SCHEME_LABEL:
@@ -438,7 +466,7 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
             what = "进" + LIST_LABEL.get(lists[r["subject_id"]], "监管名单")
         who = names.get(r["subject_id"]) or ""
         s = src.get(r["version_id"]) if r["version_id"] else None
-        out.append({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else f"{what}：{label_of(r['predicate'])[0]}",
+        out.append({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else (what if r["predicate"] == "app.accept_date" else f"{what}：{label_of(r['predicate'])[0]}"),
                     "claim_id": r["claim_id"], "source": s, "ref": r["subject_id"] if r["subject_id"] != ref else None})
     return out
 
@@ -469,9 +497,9 @@ def _links(conn, obj, ref, where, params, by_name) -> list[dict]:
     out = []
     for kind in sorted(by_kind, key=lambda k: KIND_RANK.get(k, 9)):
         lst = sorted(by_kind[kind])
-        names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": lst[:LINKS_PER_KIND]}).all())
+        names = display_names(conn, lst[:LINKS_PER_KIND])
         out.append({"kind": kind, "label": KIND_LABEL.get(kind, "其他"), "total": len(lst),
-                    "items": [{"ref": i, "name": shown(i, names.get(i))} for i in lst[:LINKS_PER_KIND]]})
+                    "items": [{"ref": i, "name": names.get(i) or i.split(":")[-1]} for i in lst[:LINKS_PER_KIND]]})
     if company_names:
         ranked = sorted(company_names, key=lambda n: -company_names[n])
         out.append({"kind": "company_name", "label": "公司（按名字）", "total": len(ranked),
