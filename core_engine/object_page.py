@@ -54,6 +54,11 @@ LIST_LABEL = {"btd": "突破性治疗药物名单", "priority": "优先审评名
 METHOD_LABEL = {"registry": "官方登记", "reviewed": "人复核的", "model": "模型判的"}
 COUNTRY = {"CN": "中国", "US": "美国", "JP": "日本", "KR": "韩国", "GB": "英国", "DE": "德国", "FR": "法国", "CH": "瑞士", "IN": "印度",
            "CA": "加拿大", "AU": "澳大利亚", "IT": "意大利", "ES": "西班牙", "NL": "荷兰", "SG": "新加坡", "TW": "中国台湾", "HK": "中国香港"}
+TRIAL_ZH = {
+    "trial.status": {"RECRUITING": "招募中", "NOT_YET_RECRUITING": "尚未招募", "ACTIVE_NOT_RECRUITING": "进行中，不再招募", "COMPLETED": "已完成",
+                     "TERMINATED": "已终止", "WITHDRAWN": "已撤回", "SUSPENDED": "暂停", "ENROLLING_BY_INVITATION": "邀请入组", "UNKNOWN": "状态不明"},
+    "trial.phase": {"EARLY_PHASE1": "早期一期", "PHASE1": "一期", "PHASE2": "二期", "PHASE3": "三期", "PHASE4": "四期", "NA": "不适用"},
+}
 HIDDEN_KEYS = {"object_id", "via", "model", "country_method", "needs_review", "dated", "step", "node_ids", "anchor"}
 
 _FABRIC_CACHE: dict = {}  # 版本号 → 出处（版本号不变，不用过期）
@@ -72,6 +77,11 @@ def method_label(method: str, value=None) -> str:
 # ── 值 → 人话 ────────────────────────────────────────────────────────
 def render(predicate: str, value) -> str:
     """说法的值写成一句中文。字典里的英文键不显示，只显示值；对象编号不显示。"""
+    if predicate in ("trial.status", "trial.phase"):
+        table = TRIAL_ZH[predicate]
+        return "、".join(table.get(str(v), str(v)) for v in (value if isinstance(value, list) else [value])) or "（空）"
+    if predicate == "trial.conditions" and not value:
+        return "（登记上没写）"
     if predicate == "reg.list" and isinstance(value, str):
         return LIST_LABEL.get(value, value)
     if predicate == "org.country" and isinstance(value, dict):
@@ -115,6 +125,12 @@ def object_ids_in(value) -> list[str]:
         for v in value:
             out += object_ids_in(v)
     return out
+
+
+def shown(object_id: str, name: str | None) -> str:
+    """列表里显示的名字：受理号的药名都一样，后面带上受理号才分得开。"""
+    name = name or object_id.split(":")[-1]
+    return f"{name}（{object_id.split(':')[-1]}）" if object_id.startswith("application:") else name
 
 
 def kind_of(object_id: str) -> str:
@@ -314,7 +330,7 @@ def page(ref: str, group: str | None = None, cursor: int | None = None, limit: i
         more = len(merged) > limit
         merged = merged[:limit]
         subj = list({r["subject_id"] for r, o in merged if not o})
-        names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": subj}).all()) if subj else {}
+        names = {k: shown(k, v) for k, v in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": subj}).all()} if subj else {}
         items = [_claim_row(r, o, names) for r, o in merged]
         src = sources([i["version_id"] for i in items if i["version_id"]])
         for i in items:
@@ -455,7 +471,7 @@ def _links(conn, obj, ref, where, params, by_name) -> list[dict]:
         lst = sorted(by_kind[kind])
         names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": lst[:LINKS_PER_KIND]}).all())
         out.append({"kind": kind, "label": KIND_LABEL.get(kind, "其他"), "total": len(lst),
-                    "items": [{"ref": i, "name": names.get(i) or i.split(":")[-1]} for i in lst[:LINKS_PER_KIND]]})
+                    "items": [{"ref": i, "name": shown(i, names.get(i))} for i in lst[:LINKS_PER_KIND]]})
     if company_names:
         ranked = sorted(company_names, key=lambda n: -company_names[n])
         out.append({"kind": "company_name", "label": "公司（按名字）", "total": len(ranked),
