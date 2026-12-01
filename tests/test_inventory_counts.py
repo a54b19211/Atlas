@@ -1,10 +1,22 @@
 """core_engine/inventory.py（M55-R5）：对象册计数。跑在临时测试库 atlas_test_<随机>（同 test_objects_reset.py），真库一行不碰。"""
 import json
+from pathlib import Path
 
 from sqlalchemy import text
-from test_objects_reset import engine, no_real_database  # noqa: F401  (fixtures)
+import pytest
+from test_objects_reset import engine as base_engine, no_real_database  # noqa: F401  (fixtures)
 
 from core_engine import inventory
+
+V029 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V029__skeleton.sql"
+
+
+@pytest.fixture
+def engine(base_engine):  # noqa: F811
+    """临时测试库再加骨架表（V029）：计数接口现在会读在用的骨架版本。"""
+    with base_engine.begin() as conn:
+        conn.exec_driver_sql(V029.read_text(encoding="utf-8"))
+    return base_engine
 
 
 def obj(conn, kind, key):
@@ -15,6 +27,32 @@ def obj(conn, kind, key):
 def claim(conn, subject, predicate, value):
     conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id) "
                       "VALUES (:s, :p, CAST(:v AS jsonb), 'registry', 'v')"), {"s": subject, "p": predicate, "v": json.dumps(value)})
+
+
+def skeleton_version(conn, status, version="3.2"):
+    return conn.execute(text("INSERT INTO atlas_skeleton_versions (name, version, dataset_doi, license, status, activated_at) "
+                             "VALUES ('OptimusKG', :v, 'doi:x', 'l', :s, CASE WHEN :s = 'active' THEN timestamptz '2026-12-01 10:00:00+00' END) "
+                             "RETURNING version_id"), {"v": version, "s": status}).scalar()
+
+
+def skel_node(conn, vid, kind, key):
+    conn.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value) VALUES (:v, :n, :k, 's', :n)"),
+                 {"v": vid, "n": f"{kind}{key}", "k": kind})
+
+
+def test_graph_counts_active_version_only_and_none_without_one(engine):  # noqa: F811
+    with engine.begin() as conn:
+        old = skeleton_version(conn, "previous", "3.1")
+        skel_node(conn, old, "drug", 1)  # 别的版本的点不算
+    assert inventory.counts(engine)["graph"] is None  # 没有在用版本
+    with engine.begin() as conn:
+        vid = skeleton_version(conn, "active")
+        for kind, n in (("drug", 3), ("gene", 2), ("disease", 1)):
+            for i in range(n):
+                skel_node(conn, vid, kind, i)
+    graph = inventory.counts(engine)["graph"]
+    assert graph["nodes"] == {"drug": 3, "gene": 2, "disease": 1, "pathway": 0}  # 没有的类是 0
+    assert (graph["name"], graph["version"]) == ("OptimusKG", "3.2") and graph["activated_at"].startswith("2026-12-01T10:00:00")
 
 
 def test_empty_database_counts_zero_and_unbuilt_numbers_are_none(engine):  # noqa: F811

@@ -1,7 +1,8 @@
 """家底页（M55-R5）要的计数：对象册里每一类对象多少个、各条说法有多少个对象有、其中中国企业多少。只读，每条查询 2 秒封顶；BioRadar 那边 60 秒内共用一份，不是每个看页面的人问一次。
 
 只数现行对象册 atlas_objects 和 atlas_claims（M7、M10、M45、M52 在用的），不数老的 entity_dict。
-还没有的数（江苏企业 M32、查到靶点的药 M24、关系图 M54）这里不造：返回 None，页面写"还没整理"或"还没统计"。
+还没有的数（江苏企业 M32、查到靶点的药 M24）这里不造：返回 None，页面写"还没整理"或"还没统计"。
+关系图（graph）现读在用的骨架版本：版本名、版本号、启用时间，和药、基因、疾病、通路各多少个点；没有在用版本时是 None。
 """
 from sqlalchemy import text
 
@@ -17,7 +18,8 @@ RANGE = {"org": ("org:", "org;"), "drug": ("drug:", "drug;"), "trial": ("trial:"
 
 
 def counts(engine=None) -> dict:
-    """{"kinds": {类: 个数}, "trials_linked": 同时有申办方和试验药说法的试验数, "predicates": {说法: 对象数}, "china_orgs": 个数, "jiangsu_orgs": None, "drugs_with_target": None, "graph": None}。
+    """{"kinds": {类: 个数}, "trials_linked": 同时有申办方和试验药说法的试验数, "predicates": {说法: 对象数}, "china_orgs": 个数, "jiangsu_orgs": None, "drugs_with_target": None,
+    "graph": {"name", "version", "activated_at", "nodes": {"drug", "gene", "disease", "pathway"}} | None}。
     kinds 里每一类都有（没有的是 0）。"""
     from db.session import get_engine
 
@@ -35,9 +37,24 @@ def counts(engine=None) -> dict:
         linked = conn.execute(text(
             "SELECT count(*) FROM (SELECT subject_id FROM atlas_claims WHERE predicate = ANY(:p) GROUP BY subject_id "
             "HAVING count(DISTINCT predicate) = 2) t"), {"p": ["trial.sponsor", "trial.test_drugs"]}).scalar_one()
+        graph = _graph(conn)
     return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
-            "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": None}
+            "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": graph}
+
+
+GRAPH_KINDS = ("drug", "gene", "disease", "pathway")
+
+
+def _graph(conn) -> dict | None:
+    """在用的骨架版本（唯一索引保证最多一个）和它各类点的个数：两条查询，都按版本号限定，点数走 (版本, 类型, …) 的索引。"""
+    version = conn.execute(text("SELECT version_id, name, version, activated_at FROM atlas_skeleton_versions WHERE status = 'active'")).mappings().first()
+    if version is None:
+        return None
+    got = dict(conn.execute(text("SELECT kind, count(*) FROM atlas_skel_nodes WHERE version_id = :v GROUP BY kind"), {"v": version["version_id"]}).all())
+    when = version["activated_at"]
+    return {"name": version["name"], "version": version["version"], "activated_at": when.isoformat() if when else None,
+            "nodes": {kind: int(got.get(kind, 0)) for kind in GRAPH_KINDS}}
 
 
 PAGE = 50
