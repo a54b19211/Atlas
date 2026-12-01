@@ -73,3 +73,21 @@ def test_route_errors_do_not_leak_text(monkeypatch):
     c = make_client(monkeypatch, search=boom, page=boom)
     for r in (c.get("/api/object-page/search", params={"q": "ab"}), c.get("/api/object-page/object", params={"ref": "drug:name:abc"})):
         assert r.status_code == 503 and "secret" not in r.text and "postgresql" not in r.text
+
+
+def test_canon_compares_lists_as_sets():
+    a = {"drugs": [{"name": "D3S-001", "object_id": "drug:dev_code:D3S001"}, {"name": "Cisplatin", "object_id": "drug:name:cisplatin"}]}
+    b = {"drugs": [{"name": "cisplatin", "object_id": "drug:name:cisplatin"}, {"name": "D3S-001", "object_id": "drug:name:d3s 001"}, {"name": "Cisplatin", "object_id": "x"}]}
+    assert op.canon(a) == op.canon(b)  # 同一组药，顺序、大小写、重复不同
+    assert op.canon(["Japan", "China"]) == op.canon(["china", "japan", "China"])
+    assert op.canon(["Japan"]) != op.canon(["Japan", "China"])
+    assert op.canon("招募中") != op.canon("已完成")
+
+
+def test_conditions_fall_back_to_the_registry_wording():
+    row = {"claim_id": 1, "subject_id": "x", "predicate": "trial.conditions", "value": [], "method": "registry", "version_id": "v", "quote": "KRAS P.G12C",
+           "event_date": None, "source_date": None, "created_at": None}
+    assert op._claim_row(row, True, {})["text"] == "KRAS P.G12C"
+    assert op._claim_row({**row, "quote": ""}, True, {})["text"] == "（登记上没写）"
+    got = op._claim_row({**row, "predicate": "trial.site_countries", "value": ["Japan", "China"]}, True, {})
+    assert got["parts"] == ["Japan", "China"]

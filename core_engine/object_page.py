@@ -82,7 +82,7 @@ def render(predicate: str, value) -> str:
         table = TRIAL_ZH[predicate]
         return "、".join(table.get(str(v), str(v)) for v in (value if isinstance(value, list) else [value])) or "（空）"
     if predicate == "trial.conditions" and not value:
-        return "（登记上没写）"
+        return "（登记上没写）"  # _claim_row 里有登记原话时用原话
     if predicate == "reg.list" and isinstance(value, str):
         return LIST_LABEL.get(value, value)
     if predicate == "org.country" and isinstance(value, dict):
@@ -111,6 +111,19 @@ def _plain(value) -> str:
             return value["name"]
         return "；".join(x for k, v in value.items() if k not in HIDDEN_KEYS for x in [_plain(v)] if x)
     return str(value)
+
+
+def canon(value):
+    """比较用的写法：列表按集合比（去重、不分顺序、不分大小写），试验药只比药名；一样的两条说法不算"前后不一样"。"""
+    if isinstance(value, dict) and isinstance(value.get("drugs"), list):
+        return canon(value["drugs"])
+    if isinstance(value, dict) and isinstance(value.get("name"), str):
+        return value["name"].strip().lower()
+    if isinstance(value, list):
+        return tuple(sorted({json.dumps(canon(v), ensure_ascii=False, sort_keys=True) for v in value}))
+    if isinstance(value, str):
+        return value.strip().lower()
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def object_ids_in(value) -> list[str]:
@@ -285,7 +298,11 @@ COLS = ("c.claim_id, c.subject_id, c.predicate, c.value, c.method, c.version_id,
 
 def _claim_row(r, own: bool, names: dict) -> dict:
     label, group = label_of(r["predicate"])
-    return {"claim_id": r["claim_id"], "predicate": r["predicate"], "label": label, "group": group, "text": render(r["predicate"], r["value"]),
+    shown_text = render(r["predicate"], r["value"])
+    if r["predicate"] == "trial.conditions" and not r["value"] and r["quote"]:
+        shown_text = r["quote"]  # 值里只放对上了 MeSH 的适应症；登记上的原话在 quote 里
+    parts = r["value"] if r["predicate"] == "trial.site_countries" and isinstance(r["value"], list) else None
+    return {"claim_id": r["claim_id"], "predicate": r["predicate"], "label": label, "group": group, "text": shown_text, "parts": parts,
             "own": own, "about_name": None if own else (names.get(r["subject_id"]) or ""), "about_ref": None if own else r["subject_id"],
             "method": r["method"], "method_label": method_label(r["method"], r["value"]), "model_judged": r["method"] == "model",
             "version_id": r["version_id"], "event_date": _day(r["event_date"]), "source_date": _day(r["source_date"]),
@@ -390,7 +407,7 @@ def _conflicts(conn, ref, sources):
         by.setdefault(r["predicate"], []).append(r)
     out, preds = [], []
     for p, rs in by.items():
-        if len({json.dumps(r["value"], sort_keys=True, ensure_ascii=False) for r in rs}) < 2:
+        if len({json.dumps(canon(r["value"]), ensure_ascii=False) for r in rs}) < 2:
             continue
         src = sources([r["version_id"] for r in rs if r["version_id"]])
         its = []
