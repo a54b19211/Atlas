@@ -1,0 +1,16 @@
+{
+  "version": "c1.20261202.1",
+  "description": "M66 公司名切分、规范化和判断用的规则，人写、有版本。只做写法统一，不去公司后缀。",
+  "non_company_words": ["医院", "大学", "学院", "研究所", "研究院", "卫生", "疾病预防", "协会", "学会", "诊所", "监督管理", "疾控"],
+  "process_words": ["生产", "压片", "包衣", "制粒", "灌装", "包装", "检验", "放行", "分装", "原料", "溶剂", "微球", "制剂", "成品", "组装", "有效载荷", "连接子"],
+  "cn_company_suffixes": ["有限公司", "有限责任公司", "股份有限公司", "股份公司", "公司", "集团", "药业", "制药", "药厂", "厂", "株式会社"],
+  "en_company_words": ["inc", "ltd", "co", "corp", "corporation", "llc", "gmbh", "limited", "pharma", "pharmaceutical", "pharmaceuticals", "biotech", "biopharma", "medical", "sa", "ag", "bv", "plc", "laboratories", "therapeutics", "company", "group", "pte", "kgaa", "srl", "spa"],
+  "min_core_len": 3,
+  "candidate_sources": {
+    "same_drug_bridge": {"label": "同药桥", "rank": 1},
+    "same_registration_no": {"label": "同登记号", "rank": 2},
+    "old_dict_alias": {"label": "旧字典别名", "rank": 3},
+    "model_proposal": {"label": "模型提的", "rank": 4},
+    "name_contains": {"label": "名字含集团名", "rank": 5}
+  }
+}
