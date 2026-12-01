@@ -1,5 +1,5 @@
 {
-  "version": "l1.20261202.3",
+  "version": "l1.20261202.4",
   "description": "上市药企名单：人写，不用模型猜",
   "orgs": [
     {
@@ -1170,9 +1170,11 @@
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "恒瑞医药",
+      "name_cn": "江苏恒瑞医药股份有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "恒瑞医药"
+      ],
       "exchange": "HKEX",
       "code": "01276",
       "category": "药企",
@@ -1181,13 +1183,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝1000260506、按线索代码 01276 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 HENGRUI PHARMA｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝1000260506、按线索代码 01276 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 HENGRUI PHARMA",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "复星医药",
+      "name_cn": "上海复星医药（集团）股份有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "复星医药"
+      ],
       "exchange": "HKEX",
       "code": "02196",
       "category": "药企",
@@ -1196,13 +1200,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝79961、按线索代码 02196 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 FOSUN PHARMA｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝79961、按线索代码 02196 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 FOSUN PHARMA",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "百济神州",
+      "name_cn": "百济神州有限公司",
       "name_en": "BEONE MEDICINES",
-      "aliases": [],
+      "aliases": [
+        "百济神州"
+      ],
       "exchange": "HKEX",
       "code": "06160",
       "category": "药企",
@@ -1211,13 +1217,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝194142、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 BEONE MEDICINES｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝194142、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 BEONE MEDICINES",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "君实生物",
+      "name_cn": "上海君实生物医药科技股份有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "君实生物"
+      ],
       "exchange": "HKEX",
       "code": "01877",
       "category": "药企",
@@ -1226,13 +1234,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝209261、按线索代码 01877 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 JUNSHI BIO｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝209261、按线索代码 01877 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 JUNSHI BIO",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "荣昌生物",
+      "name_cn": "荣昌生物制药（烟台）股份有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "荣昌生物"
+      ],
       "exchange": "HKEX",
       "code": "09995",
       "category": "药企",
@@ -1241,13 +1251,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝1000062365、按线索代码 09995 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 REMEGEN｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝1000062365、按线索代码 09995 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 REMEGEN",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "诺诚健华",
+      "name_cn": "诺诚健华医药有限公司",
       "name_en": "INNOCARE",
-      "aliases": [],
+      "aliases": [
+        "诺诚健华"
+      ],
       "exchange": "HKEX",
       "code": "09969",
       "category": "药企",
@@ -1256,13 +1268,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝1000028052、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 INNOCARE｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝1000028052、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 INNOCARE",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "复旦张江",
+      "name_cn": "上海复旦张江生物医药股份有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "复旦张江"
+      ],
       "exchange": "HKEX",
       "code": "01349",
       "category": "药企",
@@ -1271,13 +1285,15 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝98312、按线索代码 01349 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 FUDANZHANGJIANG｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝98312、按线索代码 01349 查；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 FUDANZHANGJIANG",
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "百奥赛图",
+      "name_cn": "百奥赛图（北京）医药科技股份有限公司",
       "name_en": "BIOCYTOGEN-B",
-      "aliases": [],
+      "aliases": [
+        "百奥赛图"
+      ],
       "exchange": "HKEX",
       "code": "02315",
       "category": "药企",
@@ -1286,7 +1302,7 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "H1 代码、hkex_stock_id＝1000163064、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 BIOCYTOGEN-B｜name_cn 暂用识别名，待核",
+      "source_note": "H1 代码、hkex_stock_id＝1000163064、同 7 个必含代码查询；披露易股票搜索接口（https://www1.hkexnews.hk/search/prefix.do，实测，查看日期 2026-12-01）；披露易显示名 BIOCYTOGEN-B",
       "category_note": "按名称初分，未核"
     },
     {
@@ -2051,9 +2067,11 @@
       "category_note": "按名称初分，未核"
     },
     {
-      "name_cn": "百济神州",
+      "name_cn": "百济神州有限公司",
       "name_en": "",
-      "aliases": [],
+      "aliases": [
+        "百济神州"
+      ],
       "exchange": "NASDAQ",
       "code": "ONC",
       "category": "药企",
@@ -2062,7 +2080,7 @@
       "cninfo_org_id": null,
       "subsidiaries": [],
       "source": "product_table",
-      "source_note": "U1 ticker、cik＝ONC，SEC 登记名 BeOne Medicines Ltd.（SEC 公司代码表（https://www.sec.gov/files/company_tickers.json，实测取于 2026-12-01，请求头 User-Agent 为 BioRadar research bot））；exchange 沿用线索列 NASDAQ（SEC 表不含交易所）｜name_cn 暂用识别名，待核",
+      "source_note": "U1 ticker、cik＝ONC，SEC 登记名 BeOne Medicines Ltd.（SEC 公司代码表（https://www.sec.gov/files/company_tickers.json，实测取于 2026-12-01，请求头 User-Agent 为 BioRadar research bot））；exchange 沿用线索列 NASDAQ（SEC 表不含交易所）",
       "category_note": "按名称初分，未核"
     },
     {
