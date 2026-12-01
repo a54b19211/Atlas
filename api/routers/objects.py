@@ -66,7 +66,7 @@ def applications_quarterly(kind: str = Query(..., pattern="^(accept|implied)$"))
 
 
 @router.get("/regulatory")
-def regulatory_list(list: str | None = Query(None, pattern="^(btd|priority|data_protection|conditional)$"),
+def regulatory_list(list: str | None = Query(None, pattern="^(btd|priority|data_protection|conditional|fda_crl)$"),
                     since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     return {"regulatory": regulatory.list_regulatory(list, since)}
 
