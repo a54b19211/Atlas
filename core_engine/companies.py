@@ -159,7 +159,7 @@ def load_dict_aliases(conn) -> dict[int, list[tuple[str, str]]]:
 # ── 计划（只读，不写库）────────────────────────────────────────────────
 def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extra: dict | None = None,
                dict_aliases: dict | None = None, model_pairs: list | None = None) -> dict:
-    """extra: {"names": [原始字串], "ctr_pairs": [{"nct","ctr","sponsor","applicant"}]}（fabric 侧导出，见 ops/fabric_company_names.py）。
+    """extra: {"names": [原始字串], "ctr_pairs": [{"nct","ctr","sponsor","applicant"}]}（fabric 侧导出，一次性导出，脚本已删）。
     返回 plan：objects、refs（受理号/监管名单 → 公司对象）、same_as、member_of、uscc、candidates、报数。"""
     rules, listed = rules or load_rules(), listed or load_listed()
     extra = extra or {}
@@ -693,7 +693,7 @@ def main(argv=None) -> int:
     g = b.add_mutually_exclusive_group(required=True)
     g.add_argument("--dry-run", action="store_true", help="只算，报会建多少对象、多少 same_as、多少候选（按来源分）")
     g.add_argument("--apply", action="store_true", help="真写（只追加，可重跑）")
-    b.add_argument("--extra-file", help="ops/fabric_company_names.py 导出的 JSON（目录集持有人、登记平台申请人、同登记号对子）")
+    b.add_argument("--extra-file", help="fabric 侧一次性导出的 JSON（目录集持有人、登记平台申请人、同登记号对子）")
     b.add_argument("--model-file", help="模型提的候选 JSON：[{cn, en, reason, score}]（不在这里调模型）")
     b.add_argument("--no-dict", action="store_true", help="不读旧字典")
     b.add_argument("--snapshot", action="store_true", help="dry-run 时附上恒瑞、宜联、百济三家的现状")
