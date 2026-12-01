@@ -244,3 +244,16 @@ def test_same_company_merge_then_subsidiary_refused(companies):
     with pytest.raises((J.JudgmentError, co.CompanyError)) as e:
         J.apply("same_company", engine=eng, org_a=EN, org_b=CN, verdict="subsidiary", parent=CN, note="x", by="专家")
     assert e.value.code == "same_group"
+
+
+def test_merging_a_member_moves_its_main_object_so_the_chain_is_not_cut(companies):
+    eng = companies
+    J.apply("same_company", engine=eng, org_a=EN, org_b=CN, verdict="same", note="x", by="专家")  # EN -> CN
+    out = J.apply("same_company", engine=eng, org_a=EN, org_b=GRP, verdict="same", keep=GRP, note="并到集团", by="专家")
+    assert out["merged"] == {"from": CN, "into": GRP}  # 挪的是 EN 的主对象 CN
+    assert effective(eng, EN, "org.same_as")[0]["anchor"]["object_id"] == CN  # EN 还指着 CN，没被改写
+    assert effective(eng, CN, "org.same_as")[0]["anchor"]["object_id"] == GRP
+    assert co._final(eng.connect(), EN) == GRP
+    with pytest.raises((J.JudgmentError, co.CompanyError)) as e:  # 已在同一个主对象下，再并就拒
+        J.apply("same_company", engine=eng, org_a=EN, org_b=GRP, verdict="same", keep=GRP, note="again", by="专家")
+    assert e.value.code == "already"

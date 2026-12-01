@@ -553,8 +553,11 @@ def judge_same_company(conn, *, org_a: str, org_b: str, verdict: str, keep: str 
             raise CompanyError("bad_keep", "keep 要是这两家之一")
         loser = org_b if keep == org_a else org_a
         main = _final(conn, keep)
+        if main == _final(conn, loser):
+            raise CompanyError("already", "已经并在一起了")
         if main == loser:
             raise CompanyError("cycle", "留下的那个已经并到另一个上了，会绕成圈；请反过来选")
+        loser = _final(conn, loser)  # 被并的若已并到别的主对象上，挪的是它的主对象，原来的并法不动、不断链
         mem = {s: v for s, v in conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate='org.member_of' "
                                                   "ORDER BY subject_id, claim_id DESC"))}
         for x, y in ((loser, main), (main, loser)):
