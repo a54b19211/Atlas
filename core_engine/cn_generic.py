@@ -26,6 +26,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from loguru import logger
@@ -261,8 +262,46 @@ class M52Resolver:
         return self.cache[key]
 
 
-def resolve_groups(groups: dict[str, dict], resolver, existing: dict) -> dict:
-    """给每个组定状态和药对象。existing：{objects: 已有药对象号集合, by_anchor: 锚点 → 药对象号}。返回 {main: group}（补上 status、object_id 等）。"""
+def typo_budget(key: str) -> int:
+    """允许差几个字符算"疑似拼错"：不到 6 个字符不判；6–9 个差 1；10–12 个差 2；13 个以上差 3。差 2 个以上的还要整体相似度不低于 0.85。"""
+    return 0 if len(key) < 6 else (1 if len(key) < 10 else (2 if len(key) < 13 else 3))
+
+
+def nearest_known(key: str, known: dict[int, list[str]]) -> tuple[str, int] | None:
+    """known：长度 → 已知名字（骨架、NCI、ChEMBL、我们自己的药别名，规范化后）。找编辑距离在预算内、又不完全相同的最近一个。"""
+    budget = typo_budget(key)
+    if not budget or re.search(r"\d", key) or len(key.split()) > 3:  # 带数字的是研发代号，差一位就是另一个药，不判
+        return None
+    best = None
+    for n in range(len(key) - budget, len(key) + budget + 1):
+        for name in known.get(n, ()):
+            if name == key or (name[0] != key[0] and name[-1] != key[-1]):
+                continue
+            d = _edit_distance(key, name, budget)
+            if d <= budget and (d <= 1 or SequenceMatcher(None, key, name).ratio() >= 0.85) and (best is None or d < best[1]):
+                best = (name, d)
+    return best
+
+
+def known_names(idx) -> dict[int, list[str]]:
+    """M52 的查找表里所有名字，按长度分桶（骨架别名、NCI 名字、ChEMBL 名字、药别名表）。"""
+    out: dict[int, set[str]] = defaultdict(set)
+    for table in (idx.skel_names, idx.ncit_names, idx.chembl_names, idx.own):
+        for name in table:
+            if isinstance(name, str) and len(name) >= 6:
+                out[len(name)].add(name)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def key_support(prepared: list[dict]) -> Counter:
+    """每个英文键在几条不同的原件记录里出现（来源＋记录号去重）。"""
+    seen = {(p["en_info"]["key"], p["source"], p["record"]) for p in prepared if not p["skip"]}
+    return Counter(k for k, _, _ in seen)
+
+
+def resolve_groups(groups: dict[str, dict], resolver, existing: dict, known: dict | None = None, support: Counter | None = None) -> dict:
+    """给每个组定状态和药对象。existing：{objects: 已有药对象号集合, by_anchor: 锚点 → 药对象号}。返回 {main: group}（补上 status、object_id 等）。
+    known、support 都给了才判"疑似官方拼错"（pending_typo）：没对上任何药、只在一条原件里出现、和已知名字只差一两个字符。"""
     for main, g in groups.items():
         rep = merge_variants(g)
         keys = Counter(rep[p["en_info"]["key"]] for p in g["pairs"])
@@ -290,6 +329,11 @@ def resolve_groups(groups: dict[str, dict], resolver, existing: dict) -> dict:
             pass
         elif r["status"] == "matched" and anchor in existing["by_anchor"]:
             oid = existing["by_anchor"][anchor]
+        if r["status"] != "matched" and oid not in existing["objects"] and known is not None and (support or {}).get(best, 0) <= 1:
+            near = nearest_known(best, known)  # 官方原件里拼错的英文名：不建药对象，进待人核
+            if near:
+                g.update(status="pending_typo", object_id=None, anchor="typo_of:" + near[0], en_key=best, reason=f"疑似官方拼错：只在一处出现，和已知名字 {near[0]} 只差 {near[1]} 个字符")
+                continue
         g.update(status="matched" if r["status"] == "matched" else "new", object_id=oid, anchor=anchor, en_key=best,
                  identity=r["identity"], resolve=r["result"], reason="")
     return groups
@@ -546,7 +590,7 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
     pairs = (read_fabric_pairs(records) if fabric else stored) + bracket_pairs(xx)
     prepared = [prepare(p, cfg) for p in pairs]
     resolver = M52Resolver(idx, m52cfg, words)
-    groups = resolve_groups(group_pairs(prepared), resolver, existing)
+    groups = resolve_groups(group_pairs(prepared), resolver, existing, known_names(idx), key_support(prepared))
     # 括号代号对子：英文一侧是研发代号，药对象是 M10 的 dev_code 对象，直接对上，不走 M52
     for g in groups.values():
         codes = {p["code"] for p in g["pairs"] if "code" in p}
@@ -572,6 +616,7 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
                     write_identity_conn(conn, oid, resolver(key)["result"])
         out["regulatory"] = link_regulatory(conn, lookup, apply)
     out["new_en_objects"] = len(lookup.new_en)
+    out["typo_suspects"] = [{"cn": g["main"], "key": g["en_key"], "reason": g["reason"]} for g in groups.values() if g.get("status") == "pending_typo"]
     out["pending_examples"] = [{"cn": g["main"], "keys": sorted(g.get("keys", {})), "reason": g.get("reason")} for g in groups.values() if str(g.get("status", "")).startswith("pending")][:10]
     return out
 

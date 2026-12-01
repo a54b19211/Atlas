@@ -252,3 +252,33 @@ def test_application_differing_from_the_dev_code_route_keeps_both_and_writes_a_d
 def test_v063_is_repeatable(cengine):
     with cengine.begin() as conn:
         conn.exec_driver_sql((VERSIONS / "V063__cn_generic.sql").read_text(encoding="utf-8"))
+
+
+# ── 官方原件里拼错的英文名：不建药对象，进待人核 ─────────────────────────
+KNOWN = {10: ["prasterone"], 11: ["atorvastatin"]}
+
+
+def typo_groups(en, records=("r1",)):
+    ps = [cg.prepare(pair("普拉睾酮栓", en, record=r), CFG) for r in records]
+    return cg.group_pairs(ps), cg.key_support(ps)
+
+
+def test_a_single_source_name_close_to_a_known_name_is_a_suspected_typo_and_no_object_is_made():
+    groups, support = typo_groups("Praetosterone vaginal suppository")
+    out = cg.resolve_groups(groups, fake_resolver({}), EXISTING, KNOWN, support)["普拉睾酮"]
+    assert out["status"] == "pending_typo" and out["object_id"] is None and "prasterone" in out["reason"]
+    assert "普拉睾酮" not in cg.cn_index({"普拉睾酮": out})  # 查找里不会用它，受理号不会被对到一个错拼的药上
+    assert cg.nearest_known("atorvastain", KNOWN) == ("atorvastatin", 1)
+    assert cg.nearest_known("camrelizumab", KNOWN) is None and cg.nearest_known("abc", KNOWN) is None
+
+
+def test_the_typo_rule_leaves_alone_names_with_two_sources_existing_objects_and_matched_drugs():
+    groups, support = typo_groups("Praetosterone vaginal suppository", records=("r1", "r2"))
+    assert cg.resolve_groups(groups, fake_resolver({}), EXISTING, KNOWN, support)["普拉睾酮"]["status"] == "new"  # 两处原件都这么写：不当拼错
+    groups, support = typo_groups("Praetosterone vaginal suppository")
+    have = {"objects": {"drug:name:praetosterone"}, "by_anchor": {}}
+    assert cg.resolve_groups(groups, fake_resolver({}), have, KNOWN, support)["普拉睾酮"]["status"] == "new"  # 已经有这个药对象
+    groups, support = typo_groups("Praetosterone vaginal suppository")
+    assert cg.resolve_groups(groups, fake_resolver({"praetosterone": ("matched", "skeleton:P")}), EXISTING, KNOWN, support)["普拉睾酮"]["status"] == "matched"
+    groups, support = typo_groups("Praetosterone vaginal suppository")
+    assert cg.resolve_groups(groups, fake_resolver({}), EXISTING)["普拉睾酮"]["status"] == "new"  # 不给已知名字表就不判
