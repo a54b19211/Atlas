@@ -1,0 +1,10 @@
+[Unit]
+Description=Atlas daily sync, 06:30 Beijing time (M44)
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 Asia/Shanghai
+Persistent=true
+Unit=atlas-daily.service
+
+[Install]
+WantedBy=timers.target

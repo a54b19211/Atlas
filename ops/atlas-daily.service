@@ -1,0 +1,15 @@
+# 每天同步（M44）：先受理号和默示许可（要在名单同步之前，M20 定的顺序），再药审中心四张名单。由 atlas-daily.timer 每天北京时间 06:30 触发。
+# 前一步失败（含默示许可分界日没填，退出码 2）后一步不跑：两个 ExecStart 都不带"-"。每天顺序：06:05 fabric 对账快照、06:10 家底快照、06:30 本单元、07:30 雷达。
+# 不读外站，只读 fabric 的接口、写 Atlas 的库。没有安装、没有启用：装法（项目经理做）：cp 到 ~/.config/systemd/user/ ，systemctl --user daemon-reload ，enable --now atlas-daily.timer。
+[Unit]
+Description=Atlas daily sync of application numbers and regulatory lists from the fabric ledger
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/atlas
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/data/projects/atlas/scripts/atlas.sh run core_engine.applications sync-all
+ExecStart=/data/projects/atlas/scripts/atlas.sh run core_engine.regulatory sync-all
+TimeoutStartSec=3600
+UMask=0077

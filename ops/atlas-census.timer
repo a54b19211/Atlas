@@ -1,8 +1,8 @@
 [Unit]
-Description=Atlas census snapshot, Sun 03:00 Beijing time
+Description=Atlas census snapshot, daily 03:00 Beijing time (M44; was Sundays)
 
 [Timer]
-OnCalendar=Sun *-*-* 03:00:00 Asia/Shanghai
+OnCalendar=*-*-* 03:00:00 Asia/Shanghai
 Persistent=true
 
 [Install]
