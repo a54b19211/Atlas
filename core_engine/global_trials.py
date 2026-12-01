@@ -8,7 +8,9 @@
   status                                   只打印汇总和最近几次运行
 
 读 fabric 只走本机读接口（不直连库），单连接、页间隔、页数/条数/时长上限、禁读标记文件，见 ontology/global_trials.json。
-不给全球申办方判国家，不改普查盘（atlas_census_*）和申办方表（atlas_sponsors）。
+申办方国家只有一条判法（census.judge_sponsor_countries，和普查重算、同步试验同一段）：普查盘外的申办方也问模型（只看名字），
+说法标"模型判定未复核"；判成 CN/HK/MO 而申办方表里没有它的，标"需复核"，复核前不算中国。
+不改普查盘（atlas_census_*）和申办方表（atlas_sponsors）；表里已有的申办方不复制成说法。
 """
 import argparse
 import json
@@ -67,7 +69,7 @@ def extract_of(item: dict) -> dict:
 
 def global_plan(extract: dict) -> dict | None:
     """一个暂存条目 → {nct, version_id, objects, claims}。用 M10 的 trial_plan，再去掉 M53 不写的，加两条新说法。
-    不写 trial.studies、trial.site_countries、org.country；对照药不建对象。"""
+    不写 trial.studies、trial.site_countries；对照药不建对象。org.country 由 apply 在判国家之后追加（只给申办方表外的）。"""
     plan = objects.trial_plan(extract)
     if not plan:
         return None
@@ -82,7 +84,8 @@ def global_plan(extract: dict) -> dict | None:
            if (m or {}).get("id")]
     claims.append({**base, "predicate": "trial.condition_ancestors", "value": anc, "quote": "; ".join(a["id"] for a in anc)})
     objs = [o for o in [plan["trial"], plan["org"], *plan["extra"]] if o]
-    return {"nct": plan["nct"], "version_id": plan["version_id"], "objects": objs, "claims": claims}
+    return {"nct": plan["nct"], "version_id": plan["version_id"], "objects": objs, "claims": claims, "org": plan["org"],
+            "lead_class": plan.get("lead_class")}
 
 
 # ── 闸和取数 ──────────────────────────────────────────────────────────
@@ -186,7 +189,7 @@ def _scan_report(run: dict) -> dict:
             "seq_from": run["seq_from"], "seq_to": run["seq_to"], "seconds": run.get("seconds")}
 
 
-def scan_full(engine, cfg: dict | None = None, confirm: bool = False, resume: bool = False, fetch=None,
+def scan_full(engine, cfg: dict | None = None, confirm: bool = False, resume: bool = False, fetch=None, ask=None,
               sleep=time.sleep, now=time.time) -> dict:
     """全量读（R1、R2）。fetch(path, params) 可替换（测试用替身）。"""
     cfg = cfg or load_config()
@@ -267,7 +270,7 @@ def scan_full(engine, cfg: dict | None = None, confirm: bool = False, resume: bo
     return _scan_report(run)
 
 
-def update(engine, cfg: dict | None = None, confirm: bool = False, fetch=None, sleep=time.sleep, now=time.time) -> dict:
+def update(engine, cfg: dict | None = None, confirm: bool = False, fetch=None, sleep=time.sleep, now=time.time, ask=None) -> dict:
     """每周增量（R6）：从水位往后读 /changes，范围内的暂存，再 apply。水位是发布序号，读到哪记到哪，停了下次接着读不漏。"""
     cfg = cfg or load_config()
     gate(cfg, confirm)
@@ -333,7 +336,7 @@ def update(engine, cfg: dict | None = None, confirm: bool = False, fetch=None, s
             fetch.close()
     run.update(state=state, stop_reason=reason, seconds=round(now() - started, 1))
     report = _scan_report(run)
-    report["apply"] = apply(engine, cfg)
+    report["apply"] = apply(engine, cfg, ask=ask)
     report["changed"], report["new"] = run["counters"]["stage_changed"], run["counters"]["stage_new"]
     return report
 
@@ -386,30 +389,69 @@ def mark_census(engine, census_id: str = "cn_drug_trials") -> dict:
     return {"census_pull_id": pull, "census_missing": missing}
 
 
-def apply(engine, cfg: dict | None = None, redo: bool = False) -> dict:
-    """暂存 → 对象和说法。可中断可接着做（按 nct 翻页）；不读 fabric，不问模型。"""
+def review_status(judged: dict) -> str:
+    """M53-R5（11-30 裁定）：已有复核结论 → 已复核；判成中国而申办方表里没有它（或本来就标了要复核）→ 需复核；其余 → 模型判定未复核。"""
+    if judged["country_method"] == "reviewed":
+        return "已复核"
+    return "需复核" if judged["needs_review"] else "模型判定未复核"
+
+
+def country_claims(engine, plans: list[dict], ask=None) -> dict:
+    """判这一批申办方的国家（普查盘外的才写说法）。判法只有 census.judge_sponsor_countries 这一条，只看名字、不给试验点国家。
+    返回 {org object_id: 说法}；申办方表里已有的名不写（国家从申办方表取，不复制成说法）。在写库事务之外调用，免得问模型时占着事务。"""
+    names, classes = {}, {}
+    for p in plans:
+        if p.get("org"):
+            names.setdefault(p["org"]["id_value"], p["org"]["name"])
+            classes.setdefault(p["org"]["id_value"], p.get("lead_class"))
+    if not names:
+        return {}
+    judged, _ = census.judge_sponsor_countries(engine, names, ask, classes)
+    out = {}
+    for p in plans:
+        o = p.get("org")
+        j = judged.get(o["id_value"]) if o else None
+        if j is None or j["in_sponsor_table"]:
+            continue
+        out[o["object_id"]] = {"subject_id": o["object_id"], "predicate": "org.country", "method": "model",
+                               "value": {"country": j["country"], "reason": j["reason"], "model": j["model"],
+                                         "country_method": j["country_method"], "needs_review": j["needs_review"],
+                                         "review_status": review_status(j), "via": "global"},
+                               "version_id": p["version_id"], "quote": o["name"]}
+    return out
+
+
+def apply(engine, cfg: dict | None = None, redo: bool = False, ask=None) -> dict:
+    """暂存 → 对象和说法。可中断可接着做（按 nct 翻页）；不读 fabric。
+    申办方国家：普查盘外的申办方问模型（缓存里有的不再问），追加 org.country 说法（标 review_status、via=global）。"""
     cfg = cfg or load_config()
     last, done, added, skipped = "", 0, 0, 0
     while True:
-        with engine.begin() as conn:
+        with engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT nct, version_id, extract FROM atlas_global_trials WHERE nct > :last "
                 "AND (:redo OR applied_version IS DISTINCT FROM version_id) ORDER BY nct LIMIT :n"),
                 {"last": last, "redo": redo, "n": cfg["apply_batch"]}).mappings().all()
-            if not rows:
-                break
-            plans = []
-            for r in rows:
-                plan = global_plan(r["extract"])
-                if plan:
-                    plans.append(plan)
-                else:
-                    skipped += 1
+        if not rows:
+            break
+        plans = []
+        for r in rows:
+            plan = global_plan(r["extract"])
+            if plan:
+                plans.append(plan)
+            else:
+                skipped += 1
+        by_org = country_claims(engine, plans, ask)
+        for p in plans:
+            c = by_org.get(p["org"]["object_id"]) if p.get("org") else None
+            if c:
+                p["claims"].append(c)
+        with engine.begin() as conn:
             added += apply_batch(conn, plans)
             conn.execute(text("UPDATE atlas_global_trials SET applied_version = version_id WHERE nct = ANY(:n)"),
                          {"n": [r["nct"] for r in rows]})
-            done += len(rows)
-            last = rows[-1]["nct"]
+        done += len(rows)
+        last = rows[-1]["nct"]
     out = {"applied": done, "claims_added": added, "skipped": skipped}
     out.update(mark_census(engine))
     out.update(summary(engine, cfg))
@@ -449,7 +491,7 @@ def recent_runs(engine, limit: int = 5) -> list[dict]:
 def get_global_trial(nct: str, engine=None) -> dict | None:
     """单个全球试验：官方栏目的几条说法 ＋ 类别、上级、在不在普查盘、申办方国家。
     国家：在申办方表里的，按 7.0 第 17 条（有复核国家用复核，否则模型判的，调 census.is_china_sponsor）；
-    不在表里就是"未判"，不写说法。"""
+    不在表里读 apply 写的 org.country 说法（标"模型判定未复核"或"需复核"，需复核的不算中国）；没有说法才是"未判"。"""
     from db.session import get_engine
 
     nct = nct.strip().upper()
@@ -471,6 +513,11 @@ def get_global_trial(nct: str, engine=None) -> dict | None:
                 country = {"country": row.reviewed_country or row.country,
                            "status": "已复核" if row.reviewed_country else "模型判定",
                            "is_china": census.is_china_sponsor(row.country, row.needs_review, row.reviewed_country)}
+            else:  # 申办方表外：读 apply 写的 org.country 说法；需复核的不算中国
+                oc = (objects._current(objects._claims(conn, [sponsor["object_id"]]), "org.country") or {}).get("value")
+                if oc:
+                    country = {"country": oc["country"], "status": oc.get("review_status", "模型判定未复核"),
+                               "is_china": census.is_china_sponsor(oc["country"], bool(oc.get("needs_review")))}
     return {"nct": nct, "object_id": oid, "in_census": g.in_census, "census_pull_id": g.census_pull_id, "version_id": g.version_id,
             "phase": cur("trial.phase"), "status": cur("trial.status"), "first_posted": cur("trial.first_posted"),
             "sponsor": sponsor, "sponsor_class": (cur("trial.sponsor_class") or {}).get("class"), "sponsor_country": country,

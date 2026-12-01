@@ -360,9 +360,11 @@ def _read_inputs(conn, pull_id: int):
                          "LEFT JOIN sc ON sc.subject_id = sp.subject_id "
                          "WHERE " + not_global_only + " LIMIT 200000"))]
     atlas_orgs = [{"name": r.name, "norm": _org_norm(r)} for r in conn.execute(text(
-        # M53：只取"有过 org.country 说法"的（Atlas 自己按名问过国家的）；全球试验的申办方对象没有国家说法，不进申办方表
+        # M53：只取"有过 org.country 说法"的（Atlas 自己按名问过国家的）；全球试验写的国家说法（value.via = global）不算，
+        # 全球申办方不进申办方表
         "SELECT id_scheme, id_value, name FROM atlas_objects o WHERE kind = 'org' AND EXISTS "
-        "(SELECT 1 FROM atlas_claims c WHERE c.subject_id = o.object_id AND c.predicate = 'org.country') LIMIT 200000"))]
+        "(SELECT 1 FROM atlas_claims c WHERE c.subject_id = o.object_id AND c.predicate = 'org.country' "
+        "AND COALESCE(c.value->>'via', '') <> 'global') LIMIT 200000"))]
     return members, [t for t in atlas_trials if t["norm"]], [o for o in atlas_orgs if o["norm"]]
 
 
@@ -445,7 +447,7 @@ def judge_sponsor_countries(engine, names: dict[str, str], ask=None,
             review = True if country in CN_CODES else needs_review_flag(
                 country, 0, 0, find_place(names[norm], regex), classes.get(norm))
         out[norm] = {"country": country, "reason": a["reason"], "model": a["model"], "country_method": method,
-                     "needs_review": review}
+                     "needs_review": review, "in_sponsor_table": row is not None}
     return out, stats
 
 

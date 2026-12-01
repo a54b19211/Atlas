@@ -15,6 +15,12 @@ from core_engine import census, global_trials as gt
 VERSIONS = Path(__file__).resolve().parents[1] / "migration" / "versions"
 
 
+@pytest.fixture(autouse=True)
+def stub_model(monkeypatch):
+    """全球申办方现在也问模型（M53-R5 11-30 裁定）：测试里统一用替身，不连真模型。"""
+    monkeypatch.setattr(census, "ask_country", Model())
+
+
 @pytest.fixture
 def gengine(engine):  # noqa: F811
     with engine.begin() as conn:
@@ -101,8 +107,10 @@ def test_scan_stages_in_scope_and_apply_writes_only_what_the_card_asks_and_is_re
     assert claims["trial.sponsor_class"] == {"class": "OTHER"}
     assert claims["trial.test_drugs"]["drugs"][0]["object_id"] == "drug:dev_code:SHRA1811"
     assert claims["trial.condition_ancestors"] == [{"id": "D007938", "term": "Leukemic Disorders"}]
-    with gengine.begin() as conn:  # 不写国家说法、不写 studies/site_countries、不建对照药和组合产品试验的对象
-        assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate IN ('org.country','trial.studies','trial.site_countries')")).scalar() == 0
+    with gengine.begin() as conn:  # 不写 studies/site_countries、不建对照药和组合产品试验的对象；国家说法只有 via=global 的、标未复核
+        assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate IN ('trial.studies','trial.site_countries')")).scalar() == 0
+        oc = [r.value for r in conn.execute(text("SELECT value FROM atlas_claims WHERE predicate = 'org.country'"))]
+        assert oc and all(v["via"] == "global" and v["review_status"] in ("模型判定未复核", "需复核") for v in oc)
         assert conn.execute(text("SELECT count(*) FROM atlas_objects WHERE name ILIKE '%comparator%'")).scalar() == 0
         assert conn.execute(text("SELECT count(*) FROM atlas_objects WHERE object_id = 'trial:nct:NCT00000002'")).scalar() == 0
     again = gt.apply(gengine, cfg)
@@ -207,7 +215,7 @@ def test_update_reads_changes_after_the_watermark_takes_latest_per_trial_and_res
     assert gt.summary(gengine, cfg)["trials"] == 3
 
 
-def test_get_global_trial_shows_country_unjudged_outside_census_and_sponsor_table_country_inside(gengine, cfg, tmp_path):
+def test_get_global_trial_shows_unreviewed_model_country_outside_census_and_sponsor_table_country_inside(gengine, cfg, tmp_path):
     seed_census(gengine)
     census.sponsors("cn_drug_trials", engine=gengine, ask=Model(), out_dir=tmp_path)
     gt.scan_full(gengine, cfg, confirm=True, sleep=lambda s: None, fetch=Fabric([
@@ -215,5 +223,22 @@ def test_get_global_trial_shows_country_unjudged_outside_census_and_sponsor_tabl
     gt.apply(gengine, cfg)
     inside, outside = gt.get_global_trial("nct10000001", gengine), gt.get_global_trial("NCT20000001", gengine)
     assert inside["in_census"] and inside["sponsor_country"]["country"] == "CN" and inside["sponsor_country"]["status"] == "模型判定"
-    assert not outside["in_census"] and outside["sponsor_country"] == {"country": None, "status": "未判"}
+    assert not outside["in_census"] and outside["sponsor_country"]["status"] in ("模型判定未复核", "需复核")
+    assert outside["sponsor_country"]["is_china"] is False  # 未复核的不算中国
     assert outside["sponsor_class"] == "INDUSTRY" and outside["condition_ancestors"] and gt.get_global_trial("NCT99999999", gengine) is None
+
+
+def test_outside_sponsor_judged_china_is_flagged_needs_review_and_not_counted_china(gengine, cfg, monkeypatch):
+    """R5/A4（11-30 裁定）：申办方表外的也问模型，标未复核；判成中国的标"需复核"，复核前不算中国；表内的不复制成说法。"""
+    class M(Model):
+        answers = {**Model.answers, "Zeta Global Inc": "US", "Hanzhou Newco": "CN"}
+
+    monkeypatch.setattr(census, "ask_country", M())
+    gt.scan_full(gengine, cfg, confirm=True, sleep=lambda s: None, fetch=Fabric([
+        [item("NCT20000001", sponsor="Zeta Global Inc"), item("NCT20000002", sponsor="Hanzhou Newco")]]))
+    gt.apply(gengine, cfg)
+    z, h = gt.get_global_trial("NCT20000001", gengine), gt.get_global_trial("NCT20000002", gengine)
+    assert z["sponsor_country"]["status"] == "模型判定未复核" and z["sponsor_country"]["country"] == "US"
+    assert h["sponsor_country"]["status"] == "需复核" and h["sponsor_country"]["is_china"] is False
+    with gengine.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM atlas_sponsors")).scalar() == 0  # 申办方表不动
