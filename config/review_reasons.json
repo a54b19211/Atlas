@@ -33,23 +33,48 @@
   "country_basis": [
     {
       "code": "hq_or_main_place_cn",
-      "label": "总部或主要营业地在中国"
+      "label": "总部或主要营业地在中国",
+      "side": "cn"
     },
     {
       "code": "registered_cn",
-      "label": "注册地在中国"
+      "label": "注册地在中国",
+      "side": "cn"
     },
     {
       "code": "cn_group_subsidiary",
-      "label": "是中国集团的子公司"
+      "label": "是中国集团的子公司",
+      "side": "cn"
     },
     {
       "code": "hospital_university_location",
-      "label": "医院、高校，所在地在中国"
+      "label": "医院、高校，所在地在中国",
+      "side": "cn"
+    },
+    {
+      "code": "hq_or_main_place_foreign",
+      "label": "总部或主要营业地不在中国",
+      "side": "not_cn"
+    },
+    {
+      "code": "registered_foreign",
+      "label": "注册地不在中国",
+      "side": "not_cn"
+    },
+    {
+      "code": "foreign_group_subsidiary",
+      "label": "是外国集团在华的子公司或分支（按母公司算）",
+      "side": "not_cn"
+    },
+    {
+      "code": "hospital_university_abroad",
+      "label": "医院、高校，所在地不在中国",
+      "side": "not_cn"
     },
     {
       "code": "other",
-      "label": "其他（必写说明）"
+      "label": "其他（必写说明）",
+      "side": "any"
     }
   ]
 }

@@ -139,8 +139,11 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
         else:
             reason_code = None
     elif kind == "country" and choice is None:  # 改版：判国别要选“凭哪一条”
-        if reason_code not in {r["code"] for r in reasons().get("country_basis", [])}:
+        basis = {r["code"]: r.get("side", "any") for r in reasons().get("country_basis", [])}
+        if reason_code not in basis:
             raise ReviewError(422, "reason_required", "判国别要从“凭哪一条”里选一条")
+        if basis[reason_code] not in ("any", "cn" if str(payload.get("country", "")).upper() == "CN" else "not_cn"):
+            raise ReviewError(422, "reason_side", "选的理由和判的国别对不上")
         if reason_code == "other" and len((note or "").strip()) < reasons().get("other_note_min", 6):
             raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
     elif choice is None and payload.get("verdict") == "same" and kind in ("same_drug", "same_company"):

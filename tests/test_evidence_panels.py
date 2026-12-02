@@ -95,14 +95,21 @@ def test_country_needs_basis(census):
     with pytest.raises(S.ReviewError) as e:
         sub(census, reason_code="other", note="短")
     assert e.value.code == "reason_note"
+    with pytest.raises(S.ReviewError) as e:  # 判了中国却选"注册地不在中国"，或反过来
+        sub(census, reason_code="registered_foreign")
+    assert e.value.code == "reason_side"
+    with pytest.raises(S.ReviewError) as e:
+        sub(census, payload={"org_id": ORG, "country": "US", "note": "n"}, reason_code="registered_cn", disagree_note="年报写总部在美国")
+    assert e.value.code == "reason_side"
 
 
 def test_disagreeing_with_the_program_needs_a_note_and_is_marked(census):
     wrong = {"org_id": ORG, "country": "US", "note": "n"}
     with pytest.raises(S.ReviewError) as e:
-        sub(census, payload=wrong)
+        sub(census, payload=wrong, reason_code="hq_or_main_place_foreign")
     assert e.value.code == "disagree_required"
-    sid = sub(census, payload=wrong, disagree_note="年报首页写总部在美国", source_opened=["https://example.com/a"], pick_shown=True)["id"]
+    sid = sub(census, payload=wrong, reason_code="hq_or_main_place_foreign", disagree_note="年报首页写总部在美国",
+              source_opened=["https://example.com/a"], pick_shown=True)["id"]
     row = S.list_submissions(group_id="g1", submitter=None, status=None, engine=census)["rows"][0]
     assert row["id"] == sid and row["program_pick"] == "CN" and row["program_pick_shown"] is True
     assert row["disagree_note"] == "年报首页写总部在美国" and row["source_opened"] == ["https://example.com/a"]
