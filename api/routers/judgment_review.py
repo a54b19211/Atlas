@@ -153,16 +153,19 @@ def assigned(task: str = Query(pattern="^(judgment|label)$"), assignee: str = Qu
 @evidence.get("/panel")
 def panel_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
              b: str | None = Query(None, min_length=3, max_length=300)):
-    """判之前的依据面板（不含程序初判）。第一步只有国别；其他类别返回 unsupported。内网读口。"""
+    """判之前的依据面板（不含程序初判）。第一步有国别、同药（a、b）、认药（a）；其他类别返回 unsupported。内网读口。"""
     from core_engine import evidence_panels as P
+
+    if kind == "same_drug" and not b:
+        raise HTTPException(422, "same_drug 要 a 和 b 两个对象")
 
     return _run(P.panel, kind=kind, a=a, b=b)
 
 
 @evidence.get("/initial")
 def initial_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
-               b: str | None = Query(None, min_length=3, max_length=300), answer: str | None = Query(None, max_length=2)):
-    """程序初判：人选完才取；answer 是人选的国家代码，回里带 differs。内网读口。"""
+               b: str | None = Query(None, min_length=3, max_length=300), answer: str | None = Query(None, max_length=20)):
+    """程序初判：人选完才取；answer 是人选的国家代码（同药是 verdict，same 算一致），回里带 differs。内网读口。"""
     from core_engine import evidence_panels as P
 
     return _run(P.initial, kind=kind, a=a, b=b, answer=answer)
