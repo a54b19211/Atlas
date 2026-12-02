@@ -665,10 +665,47 @@ def _claims(conn, subject_ids: list[str], limit: int = 1000) -> list[dict]:
         "SELECT claim_id, subject_id, predicate, value, method, version_id, quote, event_date, source_date, created_at "
         "FROM atlas_claims WHERE subject_id = ANY(:s) ORDER BY created_at, claim_id LIMIT :l"),
         {"s": subject_ids, "l": limit})
-    return [{**dict(r._mapping), "version_id": r.version_id or None, "version_label": provenance.label(r.version_id),  # 没有原件版本的写"版本未知"
-             "created_at": r.created_at.isoformat(),
-             "event_date": r.event_date.isoformat() if r.event_date else None,
-             "source_date": r.source_date.isoformat() if r.source_date else None} for r in rows]
+    out = [{**dict(r._mapping), "version_id": r.version_id or None, "version_label": provenance.label(r.version_id),  # 没有原件版本的写"版本未知"
+            "created_at": r.created_at.isoformat(),
+            "event_date": r.event_date.isoformat() if r.event_date else None,
+            "source_date": r.source_date.isoformat() if r.source_date else None} for r in rows]
+    return mark_parse_gate(out)
+
+
+PARSE_GATE_NOTE = "解析未过门：出处是 PDF 解析出来的正文，这一文种和解析方式还没过 PDF 质量门，不当事实用，以原件为准"
+
+
+def mark_parse_gate(claims: list[dict], ask=None) -> list[dict]:
+    """说法的出处版本若是没过 PDF 解析质量门的 PDF 正文（fabric GET /api/fabric/parse-gate，按版本号现算，不改原数据），
+    给这条说法标 parse_gate（状态、原因）和 parse_gate_note，页面照实显示、不当事实用。fabric 读不到时标 unknown，不挡页面。"""
+    ids = sorted({c["version_id"] for c in claims if c.get("version_id")})
+    if not ids:
+        return claims
+    ask = ask or _parse_gate_versions
+    gates, failed = {}, False
+    for i in range(0, len(ids), 100):
+        try:
+            gates.update(ask(ids[i:i + 100]))
+        except Exception as exc:  # noqa: BLE001 -- 门的状态读不到：不挡页面，照实标"未知"
+            logger.warning(f"[parse_gate] 读不到 fabric 的解析质量门：{type(exc).__name__}")
+            failed = True
+    for c in claims:
+        gate = gates.get(c.get("version_id"))
+        if gate:
+            c["parse_gate"] = {"status": gate.get("status"), "reason": gate.get("reason"), "doc_kind": gate.get("doc_kind")}
+            if gate.get("status") != "过门":
+                c["parse_gate_note"] = PARSE_GATE_NOTE
+        elif failed and c.get("version_id"):
+            c["parse_gate"] = {"status": "unknown"}
+    return claims
+
+
+def _parse_gate_versions(version_ids: list[str]) -> dict:
+    with httpx.Client(base_url=APP.FABRIC_API_URL, timeout=10,
+                      headers={"Authorization": f"Bearer {APP.FABRIC_READ_TOKEN}"}) as client:
+        r = client.get("/api/fabric/parse-gate", params={"version_ids": version_ids})
+        r.raise_for_status()
+        return r.json().get("versions") or {}
 
 
 def _current(claims: list[dict], predicate: str):
