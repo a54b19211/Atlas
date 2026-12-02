@@ -118,17 +118,42 @@ def resolve_identity(oid: str, identity: dict, skel_drugs: set, depth: int = 0, 
     return oid
 
 
-# 第一次建图的药门（产品 12-02："不是药名的不进图，候选也不进"）
+# 第一次建图的药门（产品 12-02："不是药名的不进图，候选也不进"；外部顾问 12-02 有条件通过后的终版口径，
+# 见 /data/docs/开发线-2号/T1-07/不是药名-出图口径-终版.md）。只改首版图的建图口径，库里的判定、对象、原件一概不改。
+# 最新一条判"不是药名"的药对象分三类，都不进图，分开报数：明确排除 / 暂缓进图（待核）/ 不建成一个药（整句含具体药名）。
+# 唯一例外：只有模型判"不是药名"、而认药是硬编号、官方对应或人核生效的（不是只靠规则归并），照常进图。
 NAME_CHECK_PREDICATE = "drug.name_check"
-GATE_NOT_DRUG = "药不进图：不是药名"
-GATE_NOT_DRUG_MODEL = "药不进图：不是药名（只有模型判，没人核）"
-GATE_MERGED_NOT_DRUG = "药不进图：并到的对象不是药名"
+EXCLUDE, DEFER, NOT_ONE = "明确排除", "暂缓进图", "不建成一个药"
+GATE_TEST = f"药不进图：{EXCLUDE}：测试对象"
+GATE_SHORT_LIST = f"药不进图：{EXCLUDE}：短词表"
+GATE_EXCLUDE_OF = {"只是剂量": f"药不进图：{EXCLUDE}：纯剂量或给药方式", "给药计划": f"药不进图：{EXCLUDE}：纯剂量或给药方式",
+                   "组别": f"药不进图：{EXCLUDE}：组别或阶段标签", "药类名": f"药不进图：{EXCLUDE}：药类泛称",
+                   "对照、标准治疗": f"药不进图：{EXCLUDE}：对照或方案"}
+GATE_DEFER_CODE = f"药不进图：{DEFER}：待核（名字里可能带研发编号、成分缩写或具体成分）"
+GATE_DEFER_MODEL = f"药不进图：{DEFER}：待核（模型判的，没落进明确排除）"
+GATE_DEFER_RULE_MERGE = f"药不进图：{DEFER}：待核（模型判不是药名，认药只靠规则归并）"
+GATE_DEFER_OTHER = f"药不进图：{DEFER}：待核（判的理由不在明确排除那几类里）"
+GATE_WHOLE_SENTENCE = f"药不进图：{NOT_ONE}：整句含具体药名（比较或联合用药，阶段 2 按原件拆）"
+GATE_MERGED_NOT_DRUG = "药不进图：并到的对象被判不是药名"
+GATE_MERGED_CANDIDATE = f"药不进图：{DEFER}：并到的对象还是候选"
 GATE_NOT_LINKED = "药不进图：认药没生效（新药、候选或没有认药说法）"
+SALT_WORDS = {"propionate", "hydrochloride", "acetate", "sulfate", "sulphate", "maleate", "mesylate", "mesilate", "tartrate", "citrate",
+              "phosphate", "succinate", "fumarate", "besylate", "bromide", "chloride", "sodium", "potassium", "calcium", "dipropionate",
+              "valerate", "butyrate", "hydrobromide", "tosylate", "lactate", "gluconate"}
+ABBREV_INGREDIENT = re.compile(r"(?<![a-z0-9])[a-z]\.\s*[a-z]{4,}")   # C. propionate 这类：首字母缩写加成分
+LONG_NUMBER = re.compile(r"(?<![\d.])\d{4,}(?![\d.])")                 # 52364 这类：四位以上的编号
+COMBO = re.compile(r"(?<![a-z])(combined with|in combination|combination|compared (?:to|with)|versus|vs|plus|followed by|with|and)(?![a-z])|[+/&]")
+INN_LIKE = re.compile(r"[a-z]{4,}(?:mab|mig|cept|tinib|ciclib|parib|lisib|stat|glutide|tide|vir|prazole|azole|olol|pril|sartan|floxacin|mycin|"
+                      r"cillin|cycline|afil|gliptin|gliflozin|dronate|platin|taxel|rubicin|lukast|setron|dipine|terol|olone|semide|tidine|"
+                      r"azepam|oxetine|triptan|plase|leukin|trexate|tecan|mustine|limus|degib|fungin|parin|xaban|gatran)")  # 国际通用名的常见词尾
+CAPS_STOP = {"ARM", "PART", "DOSE", "GROUP", "COHORT", "CYCLE", "LEVEL", "STEP", "STAGE", "OR", "AND", "VS", "NA", "SOC", "USP", "BP", "BID", "TID",
+             "QID", "QD", "QOD", "PRN", "IV", "IM", "SC", "SQ", "PO", "ML", "MG", "MCG", "IU", "KG", "TEST"}
+LEXICON_STOP = {"water", "saline", "oxygen", "placebo", "vehicle", "control", "standard", "treatment", "therapy", "tablet", "tablets",
+                "injection", "capsule", "capsules", "solution", "vitamin", "alcohol"}
 
 
 def is_not_drug_name(claim) -> bool:
-    """最新一条 drug.name_check 判"不是药名"。照 atlas 现有生效口径（inventory._drugs_excluded：最新一条，不管谁判的），
-    模型、名字门、短词表、人判的都算；只有模型判、没人核的也不进图（宁缺）。"""
+    """最新一条 drug.name_check 判"不是药名"（不管谁判的，照 atlas 现有口径 inventory._drugs_excluded）。"""
     return ((claim or {}).get("value") or {}).get("verdict") == "not_drug_name"
 
 
@@ -138,15 +163,88 @@ def identity_effective(claim) -> bool:
     return value.get("status") == "matched" and (value.get("anchor") or {}).get("type") in ("skeleton", "object")
 
 
-def drug_gate(oid: str, identity: dict, name_check: dict, not_drug: set, skel_drugs: set) -> tuple[str | None, str]:
+def model_only_conflict_passes(claim, ident) -> bool:
+    """那 9 个冲突的去向：只有模型判"不是药名"、认药生效、而且认药不是只靠规则归并（step≠merge_rule：硬编号、官方对应、人核）→ 照常进图。"""
+    return (is_not_drug_name(claim) and (claim or {}).get("method") == "model" and identity_effective(ident)
+            and ((ident or {}).get("value") or {}).get("step") != "merge_rule")
+
+
+def blocks_graph(claim, ident=None) -> bool:
+    """建图挡板：最新一条判"不是药名"，除了 model_only_conflict_passes 那种。"""
+    return is_not_drug_name(claim) and not model_only_conflict_passes(claim, ident)
+
+
+def drug_names_in(name: str, lexicon) -> set[str]:
+    """名字里出现的具体药名（底图药的名字、同义词、商品名，规范化后五个字以上；一到三个词连着比）。粗分用，不拆。"""
+    from core_engine.objects import normalize_name
+
+    words = normalize_name(name).split()
+    grams = {" ".join(words[i:i + k]) for k in (1, 2, 3) for i in range(len(words) - k + 1)}
+    return {g for g in grams if len(g) >= 5 and g in lexicon and g not in LEXICON_STOP}
+
+
+def caps_abbrevs(name: str) -> set[str]:
+    """原名里 2–5 个大写字母的独立缩写（不算后面紧跟连字符或数字的靶点写法 PD-1、BCL-2，也不算单位、给药方式、组别这类词）。"""
+    from disambiguation import name_gate
+
+    stop = CAPS_STOP | {w.upper() for w in name_gate.load_gate()["_stop"]}
+    return {t for t in re.findall(r"(?<![A-Za-z0-9])[A-Z]{2,5}(?![A-Za-z0-9\-])", name or "") if t not in stop}
+
+
+def not_drug_kind(name: str, claim, ident=None, lexicon=frozenset()) -> str:
+    """一个"不是药名"的药对象归哪一类（返回不进图的原因）。顺序：测试对象、短词表 → 认药只靠规则归并的 → 整句含具体药名 →
+    可能带研发编号或成分缩写 → 名字门的五种明确排除（模型判的也按同一套名字规则看）→ 其余待核。"""
+    from disambiguation import name_gate
+
+    value = (claim or {}).get("value") or {}
+    by = value.get("by")
+    if by == "m69-acceptance":
+        return GATE_TEST
+    if by == "short_list":
+        return GATE_SHORT_LIST
+    is_model = (claim or {}).get("method") == "model"
+    if is_model and identity_effective(ident):
+        return GATE_DEFER_RULE_MERGE  # 走到这里的认药生效者只剩规则归并的（其余照常进图，不来这里）
+    s = (name or "").lower()
+    hits = drug_names_in(name, lexicon) | {w for w in re.findall(r"[a-z]+", s) if INN_LIKE.fullmatch(w)}
+    if hits and (len(hits) >= 2 or COMBO.search(s)):
+        return GATE_WHOLE_SENTENCE
+    if name_gate.CODE_LIKE.search(s) or LONG_NUMBER.search(s) or ABBREV_INGREDIENT.search(s) or set(re.findall(r"[a-z]+", s)) & SALT_WORDS or hits:
+        return GATE_DEFER_CODE
+    why = value.get("reason") if by == "name_gate" else name_gate.garbage_reason(name, "own")
+    # 组别、对照、剂量这几类里夹着大写缩写的（Group 1 HCQ、Group C:TDF）：可能是具体成分的缩写，待核；药类那类里的大写多是靶点（KRAS、SGLT2），不算
+    if (why or "").startswith(("组别", "对照、标准治疗", "只是剂量", "给药计划")) and caps_abbrevs(name):
+        return GATE_DEFER_CODE
+    for prefix, gate in GATE_EXCLUDE_OF.items():
+        if (why or "").startswith(prefix):
+            return gate
+    return GATE_DEFER_MODEL if is_model else GATE_DEFER_OTHER
+
+
+def drug_gate(oid: str, identity: dict, name_check: dict, not_drug: set, skel_drugs: set, name: str = "",
+              lexicon=frozenset()) -> tuple[str | None, str]:
     """一个药对象进不进图：返回 (图里的药点 key, "")，或 (None, 不进的原因)。
-    进图要两样：最新一条认药生效；本身和一路并到的对象都不是"不是药名"。"""
+    进图要两样：最新一条认药生效；本身和一路并到的对象都没被挡板（not_drug，见 blocks_graph）挡住。
+    并到的那个对象自己还是候选（认药 status=human）的，暂缓。"""
     if oid in not_drug:
-        return None, GATE_NOT_DRUG_MODEL if (name_check.get(oid) or {}).get("method") == "model" else GATE_NOT_DRUG
+        return None, not_drug_kind(name, name_check.get(oid), identity.get(oid), lexicon)
     if not identity_effective(identity.get(oid)):
         return None, GATE_NOT_LINKED
     key = resolve_identity(oid, identity, skel_drugs, not_drug=not_drug)
-    return (key, "") if key else (None, GATE_MERGED_NOT_DRUG)
+    if not key:
+        return None, GATE_MERGED_NOT_DRUG
+    if key != oid and key not in skel_drugs and ((identity.get(key) or {}).get("value") or {}).get("status") == "human":
+        return None, GATE_MERGED_CANDIDATE
+    return key, ""
+
+
+def gate_summary(gate_out: dict, drug_key: dict) -> dict:
+    """药门的账：进图的药对象数；不进图的按大类（明确排除、暂缓进图、不建成一个药、其余）和细类各多少。"""
+    big = Counter()
+    for why in gate_out.values():
+        part = why.removeprefix("药不进图：").split("：")[0]
+        big[part if part in (EXCLUDE, DEFER, NOT_ONE) else "其余（认药没生效、并到的对象被挡）"] += 1
+    return {"进图的药对象": len(drug_key), "不进图": dict(big), "细类": dict(Counter(gate_out.values()))}
 
 
 def tests_ends(drug_ids, drug_key: dict, gate_out: dict) -> tuple[list[str], Counter]:
@@ -363,16 +461,21 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | 
             name_check[r["subject_id"]] = r
         else:
             targets[r["subject_id"]].append(r)
-    not_drug = {s for s, r in name_check.items() if is_not_drug_name(r)}
+    not_drug = {s for s, r in name_check.items() if blocks_graph(r, identity.get(s))}
+    lexicon = {r[0] for r in conn.execute(text(  # 底图药的名字、同义词、商品名：只用来粗分"整句里夹着具体药名"
+        "SELECT DISTINCT a.alias_norm FROM atlas_skel_aliases a JOIN atlas_skel_nodes n ON n.version_id = a.version_id AND n.node_id = a.node_id "
+        "WHERE a.version_id = :v AND n.kind = 'drug' AND a.alias_kind IN ('name', 'synonym', 'trade_name') AND length(a.alias_norm) >= 5"),
+        {"v": version_id})} if not_drug else set()
     drug_key, gate_out = {}, {}  # 进图的药对象 → 药点 key；不进图的 → 原因
     for oid, o in objs.items():
         if o["kind"] == "drug":
-            key, why = drug_gate(oid, identity, name_check, not_drug, skel_drugs)
+            key, why = drug_gate(oid, identity, name_check, not_drug, skel_drugs, name=o["name"], lexicon=lexicon)
             if key:
                 drug_key[oid] = key
             else:
                 gate_out[oid] = why
     out.by_rule.update(Counter(gate_out.values()))
+    source_mark["drug_gate"] = gate_summary(gate_out, drug_key)  # 建图记录里分开报：明确排除、暂缓进图、不建成一个药
     outside_keys = {k for k in drug_key.values() if k not in skel_drugs}  # 骨架外的药点：骨架节点不在这一版的、按规则并到的那个对象
     absorbed = defaultdict(list)  # 骨架药 → 并进它的药对象
     for oid, k in drug_key.items():
@@ -600,18 +703,21 @@ def skeleton_record(label: str, version_id: int, doi: str, release_date: str, ma
 
 
 def a1_outside_drugs(conn, version_id: int, rules: dict) -> int:
-    """A1 自检用：另用 SQL 数骨架外药点。认药生效、不是"不是药名"的药对象里，① 并到的那个对象（它自己没认上、也不是"不是药名"、
-    是药对象；只数一跳）；② 锚点是骨架药、但这一版骨架里没有那个节点的（它自己是一个点）。"""
+    """A1 自检用：另用 SQL 数骨架外药点。认药生效、没被挡板挡住（见 blocks_graph）的药对象里，① 并到的那个对象
+    （它自己没认上、不是候选、没被挡板挡住、是药对象；只数一跳）；② 锚点是骨架药、但这一版骨架里没有那个节点的（它自己是一个点）。"""
     from sqlalchemy import text
 
     return conn.execute(text(
         "WITH i AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate=:p ORDER BY subject_id, claim_id DESC), "
-        "nd AS (SELECT subject_id FROM (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate=:n "
-        "ORDER BY subject_id, claim_id DESC) x WHERE value->>'verdict' = 'not_drug_name'), "
+        "nd AS (SELECT subject_id FROM (SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims WHERE predicate=:n "
+        "ORDER BY subject_id, claim_id DESC) x WHERE value->>'verdict' = 'not_drug_name' AND NOT (method = 'model' AND subject_id IN "
+        "(SELECT subject_id FROM i WHERE value->>'status' = 'matched' AND value->'anchor'->>'type' IN ('skeleton', 'object') "
+        "AND coalesce(value->>'step', '') <> 'merge_rule'))), "
         "ok AS (SELECT i.subject_id, i.value->'anchor' AS a FROM i JOIN atlas_objects o ON o.object_id = i.subject_id AND o.kind = 'drug' "
         "WHERE i.value->>'status' = 'matched' AND i.value->'anchor'->>'type' IN ('skeleton', 'object') AND i.subject_id NOT IN (SELECT subject_id FROM nd)) "
         "SELECT (SELECT count(DISTINCT a->>'object_id') FROM ok WHERE a->>'type' = 'object' AND a->>'object_id' NOT IN (SELECT subject_id FROM ok) "
-        "AND a->>'object_id' NOT IN (SELECT subject_id FROM nd) AND a->>'object_id' IN (SELECT object_id FROM atlas_objects WHERE kind = 'drug')) "
+        "AND a->>'object_id' NOT IN (SELECT subject_id FROM nd) AND a->>'object_id' IN (SELECT object_id FROM atlas_objects WHERE kind = 'drug') "
+        "AND a->>'object_id' NOT IN (SELECT subject_id FROM i WHERE value->>'status' = 'human')) "
         "+ (SELECT count(*) FROM ok WHERE a->>'type' = 'skeleton' AND NOT EXISTS (SELECT 1 FROM atlas_skel_nodes s WHERE s.version_id = :v "
         "AND s.kind = 'drug' AND s.node_id IN (SELECT jsonb_array_elements_text(COALESCE(a->'node_ids', CAST('[]' AS jsonb))))))"),
         {"p": rules["drug_identity_predicate"], "n": NAME_CHECK_PREDICATE, "v": version_id}).scalar()
@@ -715,7 +821,8 @@ def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = 
             "没建(带不出出处)": {t: dict(v) for t, v in out.skipped.items()}, "按规则不画": dict(out.by_rule),
             "缺日期的事实线": dict(out.date_missing), "未接入": exp["not_connected"], "A1": exp["a1"], "骨架线对账": exp["rel_check"],
             "药对象并进骨架药": exp["mapped_drugs"], "import": checks["import"], "data_dir": str(build_dir / "data"),
-            "小批": exp["source_mark"].get("sample"), "来路五档": counts["tiers"], "底图记录": exp["skeleton_record"]}
+            "小批": exp["source_mark"].get("sample"), "来路五档": counts["tiers"], "底图记录": exp["skeleton_record"],
+            "药门": exp["source_mark"]["drug_gate"]}
 
 
 # ── diff / switch / purge / status ────────────────────────────────────
