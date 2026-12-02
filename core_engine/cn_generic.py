@@ -504,13 +504,13 @@ def write_pairs_table(conn, groups: dict, prepared: list[dict]) -> int:
 
 
 def write_drug_claims(conn, groups: dict) -> dict:
-    stat = Counter()
+    stat, cache = Counter(), {}
     for main, g in groups.items():
         if g.get("status") in STATUS_OK:
             oid = g["object_id"]
             if ensure_drug(conn, oid, g["en_key"], g["en_key"]):
                 stat["new_drug_objects"] += 1
-                write_identity_conn(conn, oid, g["resolve"])
+                write_identity_conn(conn, oid, g["resolve"], cache)
             seen = set()
             for p in g["pairs"]:
                 k = (p["cn"], p["en"], p["source"])
@@ -535,9 +535,19 @@ def write_drug_claims(conn, groups: dict) -> dict:
     return dict(stat)
 
 
-def write_identity_conn(conn, oid: str, resolved: dict) -> None:
-    i = resolved["identity"]
-    objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": resolved["method"], "version_id": None,
+def write_identity_conn(conn, oid: str, resolved: dict, cache: dict | None = None) -> None:
+    """cache：同一批新对象共用一个字典，人工确认过的写法只读一次。同写法有人工确认的，写人工的（review_inherit），程序结果留在 auto。"""
+    from core_engine.drug_identity import confirmed_spellings, inherit
+
+    i, method = resolved["identity"], resolved["method"]
+    cache = {} if cache is None else cache
+    if "conf" not in cache:
+        cache["conf"] = confirmed_spellings(conn)
+    name = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id=:o"), {"o": oid}).scalar() or ""
+    got = inherit(cache["conf"], oid, name, i, method)
+    if got:
+        i, method = got
+    objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": method, "version_id": None,
                                "quote": (i.get("matched_name") or i["reason"])[:300]})
 
 
@@ -655,10 +665,11 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: 
             out["drug_claims"] = write_drug_claims(conn, groups)
         out["applications"] = link_applications(conn, lookup, apply)
         if apply:
+            cache = {}
             for oid, key in lookup.new_en.items():
                 if ensure_drug(conn, oid, key, key):
                     out.setdefault("drug_claims", {})["new_drug_objects_en"] = out.get("drug_claims", {}).get("new_drug_objects_en", 0) + 1
-                    write_identity_conn(conn, oid, resolver(key)["result"])
+                    write_identity_conn(conn, oid, resolver(key)["result"], cache)
         out["regulatory"] = link_regulatory(conn, lookup, apply)
     out["new_en_objects"] = len(lookup.new_en)
     out["typo_suspects"] = [{"cn": g["main"], "key": g["en_key"], "reason": g["reason"]} for g in groups.values() if g.get("status") == "pending_typo"]

@@ -3,7 +3,7 @@
 流程在 disambiguation/drug_flow.py；这里管读库、造查找表、写说法、汇总、复核、换骨架版本后重对。
 
   python -m core_engine.drug_identity alias-index                       从 trial.drug_aliases 说法重建药别名查找表
-  python -m core_engine.drug_identity resolve [--from atlas|census] [--ncts 文件] [--dry-run] [--limit N] [--skeleton-version N]
+  python -m core_engine.drug_identity resolve [--from atlas|census] [--ncts 文件] [--dry-run] [--limit N] [--objects 对象…] [--skeleton-version N]
   python -m core_engine.drug_identity explain 名字 [--aliases a,b] [--mesh D…,D…] [--text 原文] [--tumor yes|no]
   python -m core_engine.drug_identity review-list | review --drug … --anchor … --evidence … --by …
   python -m core_engine.drug_identity relink --old N --new N
@@ -127,7 +127,7 @@ def _tumor_ctx(mesh_ids, ancestors, cond_text, cfg):
     return tumor_of(mesh_ids, ancestors, cond_text, cfg)
 
 
-def drugs_from_atlas(conn, cfg: dict, limit: int | None = None) -> tuple[list[dict], dict]:
+def drugs_from_atlas(conn, cfg: dict, limit: int | None = None, objects: list[str] | None = None) -> tuple[list[dict], dict]:
     """Atlas 里有 trial.test_drugs 说法的药对象。返回 (药列表, {药对象: [登记号]})。ctx：别名栏、试验是不是肿瘤、原名文字。"""
     trials_of, names_of = defaultdict(set), defaultdict(set)
     for c in conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate='trial.test_drugs' "
@@ -150,7 +150,8 @@ def drugs_from_atlas(conn, cfg: dict, limit: int | None = None) -> tuple[list[di
             anc["trial:nct:" + r.nct] = r.mesh_ancestors or []
     objs = {r.object_id: dict(r._mapping) for r in conn.execute(text("SELECT object_id, id_scheme, id_value, name FROM atlas_objects WHERE kind='drug'"))}
     out = []
-    for oid in sorted(trials_of)[: limit or None]:
+    pick = set(objects) if objects else None
+    for oid in sorted(o for o in trials_of if pick is None or o in pick)[: limit or None]:
         if oid not in objs:
             continue
         per = [_tumor_ctx(cond.get(t, ([], ""))[0], anc.get(t, []), cond.get(t, ([], ""))[1], cfg) for t in trials_of[oid]]
@@ -251,10 +252,75 @@ def _pending_spot(i: dict) -> dict:
                 "kind": (i.get("anchor") or {}).get("type", ""), "ref": i.get("matched_name", ""), "name": i.get("matched_name", ""), "why_not_auto": "spot_check_pending"}][:10]}
 
 
+# ── 新来的同写法自动连（M69 第二段）──────────────────────────────────────
+def confirmed_spellings(conn) -> dict:
+    """人确认过的写法 {spelling_key: {anchor, status, judgment_id, rep, value} 或 "conflict"}。
+    只认最新一条 drug.identity 是 reviewed、step=review/review_follow、对应判断是 link_drug 且没被撤销的；同写法两个不同锚点记 "conflict"（不连）。纯中文名 key 为空，不收。"""
+    from core_engine.judgments import KIND_LINK_DRUG, spelling_key
+
+    rows = conn.execute(text(
+        "SELECT c.subject_id, o.name, c.value FROM atlas_claims c JOIN atlas_objects o ON o.object_id = c.subject_id "
+        "JOIN atlas_claims j ON j.predicate = 'human.judgment' AND j.claim_id = CASE WHEN c.value->>'judgment_id' ~ '^[0-9]+$' THEN (c.value->>'judgment_id')::bigint END "
+        "WHERE c.predicate = 'drug.identity' AND c.method = 'reviewed' AND c.value->>'step' IN ('review', 'review_follow') AND j.value->>'kind' = :k "
+        "AND NOT EXISTS (SELECT 1 FROM atlas_claims n WHERE n.subject_id = c.subject_id AND n.predicate = 'drug.identity' AND n.claim_id > c.claim_id) "
+        "AND NOT EXISTS (SELECT 1 FROM atlas_claims r WHERE r.predicate = 'human.judgment' AND r.value->>'revokes' = c.value->>'judgment_id')"),
+        {"k": KIND_LINK_DRUG}).all()
+    out: dict = {}
+    for oid, name, v in rows:
+        key = spelling_key(name)
+        if len(key) < 3:
+            continue
+        hit = {"anchor": v.get("anchor"), "status": v.get("status"), "judgment_id": v.get("judgment_id"), "rep": v.get("follows") or oid, "value": v}
+        have = out.get(key)
+        if have is None:
+            out[key] = hit
+        elif have != "conflict" and have["anchor"] != hit["anchor"]:
+            out[key] = "conflict"
+        elif have != "conflict" and v.get("step") == "review":
+            out[key] = hit  # 代表用判断本人那一条
+    return out
+
+
+def confirmed_spelling(conn, key: str):
+    """单个写法 key 的人工确认（没有返回 None，冲突返回 "conflict"）。批量写时用 confirmed_spellings 取一次。"""
+    return confirmed_spellings(conn).get(key)
+
+
+def inherit(conf: dict, oid: str, name: str, auto_value: dict, auto_method: str) -> tuple[dict, str] | None:
+    """同写法有人工确认就用人工的（step=review_inherit），程序自己的结果留在 auto；没有、冲突、自己就是代表返回 None。"""
+    from core_engine.judgments import spelling_key
+
+    key = spelling_key(name)
+    hit = conf.get(key) if len(key) >= 3 else None
+    if not hit or hit == "conflict" or hit["rep"] == oid:
+        return None
+    value = {**hit["value"], "step": "review_inherit", "follows": hit["rep"], "judgment_id": hit["judgment_id"], "at": _now(),
+             "reason": f"凭人工确认（判断 {hit['judgment_id']}）：同写法自动连", "auto": auto_value, "auto_method": auto_method}
+    value.pop("restored_by", None)
+    return value, "reviewed"
+
+
+def revert_inherited(conn, judgment_id: int, revoke_id: int) -> list[str]:
+    """撤销那次人工确认时：自动连上来的对象（最新一条是 review_inherit 且凭的就是这条判断）回到程序自己的结果。后来被别的判断盖过的不动。"""
+    out = []
+    for oid, v in conn.execute(text(
+            "SELECT c.subject_id, c.value FROM atlas_claims c WHERE c.predicate = 'drug.identity' AND c.value->>'step' = 'review_inherit' "
+            "AND c.value->>'judgment_id' = :j AND NOT EXISTS (SELECT 1 FROM atlas_claims n WHERE n.subject_id = c.subject_id "
+            "AND n.predicate = 'drug.identity' AND n.claim_id > c.claim_id)"), {"j": str(judgment_id)}).all():
+        auto = v.get("auto")
+        if auto:
+            append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": {**auto, "restored_by": revoke_id},
+                                "method": v.get("auto_method") or "registry", "version_id": None, "quote": "人工确认已撤销，回到程序结果"})
+            out.append(oid)
+    return out
+
+
 def write_identity(engine, res: dict[str, dict], passed: set[str] | None = None) -> int:
     """passed：可以自动连的小类（见 eligible_subclasses：AI 抽检通过待老师复看、或老师复看通过的）。给了就按它办：自动连的小类不在里面的写成候选。不给（None）不拦。"""
     added = 0
     with engine.begin() as conn:
+        conf = confirmed_spellings(conn)
+        names = {r.object_id: r.name for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": list(res)})}
         for oid, r in res.items():
             last = _latest(conn, oid, "drug.identity") or {}
             if last.get("method") == "reviewed" or (last.get("value") or {}).get("step") in ("merge_rule", "extraction_fix"):
@@ -264,6 +330,11 @@ def write_identity(engine, res: dict[str, dict], passed: set[str] | None = None)
                 i = _pending_spot(i)
             if passed is not None and i.get("status") == "matched" and i.get("subclass") in passed:
                 i = {**i, **_audit_fields(i["subclass"])}
+            got = inherit(conf, oid, names.get(oid, ""), i, r["method"])
+            if got:
+                added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": got[0], "method": got[1], "version_id": None,
+                                             "quote": got[0]["reason"][:300]})
+                continue  # 人工为准：不再出程序算的并排候选
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
                                          "version_id": None, "quote": (i.get("matched_name") or i["reason"])[:300]})
             for other in i.get("paired_with", []):
@@ -818,6 +889,7 @@ def main(argv=None) -> int:
     r.add_argument("--ncts")
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--limit", type=int)
+    r.add_argument("--objects", nargs="+", help="只认这几个药对象（验收用）")
     r.add_argument("--skeleton-version", type=int)
     e = sub.add_parser("explain")
     e.add_argument("name")
@@ -945,7 +1017,7 @@ def main(argv=None) -> int:
             dry = args.dry_run or args.source == "census"
             with engine.connect() as conn:
                 idx = load_index(conn, args.skeleton_version)
-                drugs, trials_of = drugs_from_census(conn, ncts, cfg) if args.source == "census" else drugs_from_atlas(conn, cfg, args.limit)
+                drugs, trials_of = drugs_from_census(conn, ncts, cfg) if args.source == "census" else drugs_from_atlas(conn, cfg, args.limit, args.objects)
             res = resolve_many(drugs, idx, cfg)
             out = summarize(res, drugs, trials_of, idx)
             out["dry_run"] = dry
