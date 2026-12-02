@@ -9,6 +9,8 @@ from pathlib import Path
 
 from sqlalchemy import bindparam, text
 
+from core_engine import provenance
+
 LADDER_FILE = Path(__file__).resolve().parents[1] / "ontology" / "ladders.json"
 CENSUS_ID = "cn_drug_trials"
 WINDOWS = ("overdue", "upcoming")
@@ -72,6 +74,8 @@ def _item(row, due: date, as_of: date, window: str, cfg: dict) -> dict:
         "update_kind": "never_updated" if last is None or last <= due else "updated_still_open",
         "last_update_posted": last.isoformat() if last else None,
         "jiangsu_site": _jiangsu(row["cn_states"]),
+        # 出处：这一行出自普查盘（官方登记库的整批快照，pull_id 在外层），不是 Fabric 原件，没有原件版本号
+        "version_id": None, "version_label": provenance.UNKNOWN,
     }
 
 
@@ -122,4 +126,5 @@ def query_due(engine, as_of: date, window: str, phase: str | None = None, lead_c
     items = [_item(row, due, as_of, window, cfg) for due, row in found[:limit]]
     return {"as_of": as_of.isoformat(), "pull_id": pull.pull_id,
             "pull_finished_at": pull.finished_at.isoformat() if pull.finished_at else None,
-            "count": len(found), "truncated": len(found) > limit, "items": items}
+            "count": len(found), "truncated": len(found) > limit, "items": items,
+            "version_unknown": provenance.unknown_count(items), "source_note": "每行出自普查盘（pull_id），不是 Fabric 原件，原件版本记为版本未知"}

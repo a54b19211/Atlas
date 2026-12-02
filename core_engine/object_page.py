@@ -16,6 +16,8 @@ from datetime import date, datetime
 import httpx
 from sqlalchemy import text
 
+from core_engine import provenance
+
 TIMEOUT = "2s"
 PAGE = 20
 TIMELINE_MAX = 100
@@ -189,100 +191,301 @@ def fetch_sources(version_ids: list[str]) -> dict:
                         _FABRIC_CACHE[item["version_id"]] = {
                             "title": item.get("title") or "", "url": item.get("source_url"),
                             "published_at": pub.get("value") if isinstance(pub, dict) else pub,
-                            "first_seen_at": item.get("first_seen_at")}
+                            "first_seen_at": item.get("first_seen_at"),
+                            # 哪份原件：来源和来源里的记录号（和版本号一起，点得回 Fabric 那一版）
+                            "source_id": item.get("source_id"), "source_record_id": item.get("source_record_id")}
         except Exception:  # noqa: BLE001 -- 取不到出处不影响页面
             pass
     return {v: _FABRIC_CACHE[v] for v in version_ids if v in _FABRIC_CACHE}
 
 
 # ── 搜索 ─────────────────────────────────────────────────────────────
+# 找对象（《09》通用.找对象、《04》第六节"搜索"）。两步，不加索引：
+#   一、等值：编号和名字先规范化（全角转半角、大写、去横杠空格），按对象编号（主键）整串查；股票代码和上市公司的名字
+#      查人写的上市公司名单（ontology/listed_pharma.json）；批准文号、中文公司全名按说法值整串相同查。
+#   二、等值什么都没对上，才退到模糊：对象名、编号里含这几个字（一次顺扫，带 LIMIT，2 秒封顶）、别名、受理号上的中文公司名。
+# 说法条数不再用正则扫全部"说到它的"说法（12-02 搜 D3S-001 就是它超了 2 秒）：名下的走主语索引；别处说到它的只数
+# 候选里前几个，一次扫、按包含关系比，单独 1 秒封顶，超了就只给名下的条数并标 claim_count_partial。
+# 结果分几种说清（status）：找到了；库里没有；有但还没认准（只有相近的、或公司还不是对象只能按名字汇集）；撞到多家请选。
+SEARCH_STATUS = {
+    "found": "找到了",
+    "not_found": "库里没有",
+    "not_confirmed": "有但还没认准：没有编号或名字完全对上的对象，下面是相近的，请核对后再点",
+    "ambiguous": "撞到多家，请选：编号或名字完全对上的不止一个对象，不替你挑",
+    "too_short": "至少输两个字",
+    "history_closed": "这个历史口径还没开放（阶段 1 只按今天算）",
+}
+COUNT_TIMEOUT = "1s"
+COUNT_MAX = 12
+FUZZY_CAP = 6  # 模糊时每类最多几个
+SMALL_REF = ("trial.studies", "app.drug", "reg.drug", "reg.application", "drug.possibly_same")  # 几千到两万行，扫得动
+BIG_REF = {"drug": ("trial.test_drugs", '{{"drugs": [{{"object_id": {}}}]}}'), "org": ("trial.sponsor", '{{"object_id": {}}}')}
+EXACT_BY = {("trial", "nct"): "登记号完全相同", ("application", "cde_accept"): "受理号完全相同",
+            ("drug", "dev_code"): "研发代号完全相同（不计横杠、空格、大小写）", ("drug", "name"): "药名完全相同",
+            ("org", "registry_name"): "公司名完全相同"}
+SCOPE = "按今天的对象册算（业务日、所知日都按今天）；股票代码只认上市公司名单里登记的公司；说法条数含名下的和受理号、监管名单、试验里说到它的"
+FACT, CLUE = "事实", "线索"
+_CJK = re.compile(r"[一-鿿]")
+
+
+def _compact(q: str) -> str:
+    """编号规范化：全角转半角、大写、去掉空格和各种横杠。"""
+    import unicodedata
+
+    return re.sub(r"[\s\-_‐‑‒–—―]", "", unicodedata.normalize("NFKC", q or "").upper())
+
+
 def _exact_keys(q: str) -> list[str]:
     from core_engine import objects
 
-    up = q.strip().upper()
-    keys = [f"trial:nct:{up}", f"application:cde_accept:{up}"]
+    up, comp = q.strip().upper(), _compact(q)
+    keys = list(dict.fromkeys([f"trial:nct:{up}", f"trial:nct:{comp}", f"application:cde_accept:{up}", f"application:cde_accept:{comp}"]))
     code = objects.dev_code(q)
     if code:
         keys.append(f"drug:dev_code:{code}")
-    elif re.fullmatch(r"[A-Za-z0-9]+[- ][0-9]+", q.strip()):
-        keys.append(f"drug:dev_code:{re.sub(r'[- ]', '', up)}")  # D3S-001 这类：登记在研发代号 D3S001 下
+    if re.fullmatch(r"[A-Z0-9]{3,20}", comp) and re.search(r"[A-Z]", comp) and re.search(r"\d", comp):
+        keys.append(f"drug:dev_code:{comp}")  # D3S-001、d3s 001、D3S001 都登记在研发代号 D3S001 下
     keys += [f"drug:name:{objects.normalize_name(q)}", f"org:registry_name:{objects.normalize_name(q, org=True)}"]
-    return keys
+    return list(dict.fromkeys(keys))
 
 
-def search(q: str, limit: int = 20, engine=None) -> dict:
-    """候选：一行一个，写类型、主名、因为什么被搜到、有几条说法。编号完全相同的放在 exact 里（页面直接跳）。"""
-    q = (q or "").strip()
-    if len(q) < 2:
-        return {"query": q, "exact": None, "candidates": []}
-    out, seen = [], set()
-    with _begin(engine) as conn:
-        conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
-        exact = None
-        keys = _exact_keys(q)
-        hits = sorted(conn.execute(text("SELECT object_id, kind, name FROM atlas_objects WHERE object_id = ANY(:k)"), {"k": keys}).mappings(),
-                      key=lambda r: (KIND_RANK[r["kind"]], keys.index(r["object_id"])))  # 同类里研发代号排在名字前
-        exact = dict(hits[0]) if hits else None
-        # 批准文号：说法值整串相同
-        approval = [r[0] for r in conn.execute(text(
-            "SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate IN ('reg.approval_no','drug.approval_no') AND value = CAST(:v AS jsonb) LIMIT 5"),
-            {"v": json.dumps(q, ensure_ascii=False)})]
-        pat = f"%{_like(q)}%"
-        rows = conn.execute(text(
+def _listed_rows() -> list[dict]:
+    """人写的上市公司名单；读不到、不合格就当没有（搜索照常，只是股票代码搜不到）。"""
+    try:
+        from core_engine import listed
+
+        return listed.load()["orgs"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def listed_keys(q: str, rows: list[dict]) -> list[tuple[str, str]]:
+    """股票代码或上市公司名单里的名字 → [(机构对象编号, 因为什么)]。代码整串相同（美股代码不分大小写）；名字规范化后相同。
+    一家公司的中英文名、简称各规范化一次，都当候选编号（库里有没有由调用的人查）。"""
+    from core_engine import listed, objects
+
+    code, norm = _compact(q), objects.normalize_name(q, org=True)
+    out = []
+    for row in rows:
+        by = None
+        if code and _compact(str(row.get("code") or "")) == code:
+            by = f"股票代码（上市公司名单：{row.get('exchange')} {row.get('code')} {row.get('name_cn')}）"
+        elif norm and norm in listed.norms_of(row):
+            by = f"上市公司名单里的名字（{row.get('name_cn')}）"
+        if by:
+            out += [(f"org:registry_name:{k}", by) for k in sorted(listed.norms_of(row)) if k]
+            if row.get("name_cn"):
+                out.append((NAME_ORG + str(row["name_cn"]).strip(), by))
+    return out
+
+
+def _merged_into(conn, ids: list[str]) -> dict:
+    """药对象按规则并进了别的对象（drug.identity 最新一条 status=matched、anchor 是对象）：{原编号: 并入的编号}。走主语索引。"""
+    drugs = [i for i in ids if kind_of(i) == "drug"]
+    if not drugs:
+        return {}
+    out, pending = {}, set()
+    for s, v in conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE subject_id = ANY(:i) "
+                                  "AND predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC"), {"i": drugs}):
+        v = v if isinstance(v, dict) else {}
+        anchor = v.get("anchor") or {}
+        if v.get("status") == "matched" and anchor.get("type") == "object" and anchor.get("object_id") and anchor["object_id"] != s:
+            out[s] = anchor["object_id"]
+        elif v.get("status") in ("human", "new"):
+            pending.add(s)
+    out["__pending__"] = pending
+    return out
+
+
+def _name_org_exact(conn, name: str) -> int:
+    """受理号、监管名单上写着这个中文公司全名的条数（整串相同；按说法名的索引取那两类再比，不扫别的说法）。"""
+    return conn.execute(text(
+        "SELECT (SELECT count(*) FROM atlas_claims WHERE predicate = 'app.companies' AND value @> CAST(:arr AS jsonb)) + "
+        "(SELECT count(*) FROM atlas_claims WHERE predicate = 'reg.applicant' AND value = CAST(:one AS jsonb))"),
+        {"arr": json.dumps([name], ensure_ascii=False), "one": json.dumps(name, ensure_ascii=False)}).scalar() or 0
+
+
+def fuzzy_terms(q: str, rows: list[dict]) -> list[str]:
+    """（纯函数）模糊拿什么字去找：一般就是输入的字；输入是上市公司名单里的股票代码时，改用名单里这家公司的中文名、中文简称
+    （不拿代码里的数字去撞登记号、受理号）；输入是名单里的名字时，再加上它的中文全名。最多两个，控制用时。"""
+    from core_engine import listed, objects
+
+    code, norm = _compact(q), objects.normalize_name(q, org=True)
+    names, by_code = [], False
+    for row in rows:
+        if code and _compact(str(row.get("code") or "")) == code:
+            by_code = True
+            names += [row.get("name_cn"), *[a for a in row.get("aliases") or [] if _CJK.search(str(a))]]
+        elif norm and norm in listed.norms_of(row):
+            names.append(row.get("name_cn"))
+    terms = ([] if by_code else [q]) + [str(n).strip() for n in names if n]
+    return [t for t in dict.fromkeys(terms) if len(t) >= 2][:2]
+
+
+def _fuzzy(conn, q: str, via: str | None = None) -> list[dict]:
+    """等值什么都没对上时的模糊：一次顺扫对象册（带 LIMIT）、别名说法、受理号上的中文公司名。都是线索。
+    via：拿的不是输入的字（股票代码换成了公司名）时，在"因为什么被搜到"里写明。"""
+    pat = f"%{_like(q)}%"
+    cand = []
+    tail = f"（按上市公司名单里的名字「{q}」找的）" if via else ""
+    for r in conn.execute(text(
             "SELECT * FROM (SELECT object_id, kind, name, id_scheme, id_value, "
-            "(id_value ILIKE :p OR name ILIKE :p) AS hit, "
             "row_number() OVER (PARTITION BY kind ORDER BY (lower(name) LIKE :pre) DESC, length(name), object_id) AS rn "
             "FROM atlas_objects WHERE name ILIKE :p OR id_value ILIKE :p) t WHERE rn <= :cap ORDER BY rn LIMIT 80"),
-            {"p": pat, "pre": _like(q.lower()) + "%", "cap": 6}).mappings().all()
-        cand = []
-        for r in rows:
-            by = "名字"
-            if q.lower() in (r["id_value"] or "").lower() and r["id_scheme"] in SCHEME_LABEL:
-                by = SCHEME_LABEL[r["id_scheme"]]
-            cand.append({"ref": r["object_id"], "kind": r["kind"], "name": r["name"] or r["id_value"], "matched_by": by})
-        for oid in approval:
-            cand.append({"ref": oid, "kind": kind_of(oid), "name": None, "matched_by": "批准文号"})
-        if exact:
-            cand.insert(0, {"ref": exact["object_id"], "kind": exact["kind"], "name": exact["name"], "matched_by": "编号完全相同"})
-        # 别名：药的别名说法里写着这个字
+            {"p": pat, "pre": _like(q.lower()) + "%", "cap": FUZZY_CAP}).mappings():
+        by = "名字里有这几个字"
+        if q.lower() in (r["id_value"] or "").lower() and r["id_scheme"] in SCHEME_LABEL:
+            by = SCHEME_LABEL[r["id_scheme"]] + "里有这几个字"
+        cand.append({"ref": r["object_id"], "kind": r["kind"], "name": r["name"] or r["id_value"], "matched_by": by + tail, "nature": CLUE})
+    for r in conn.execute(text(
+            "SELECT subject_id, value FROM atlas_claims WHERE predicate IN ('drug.alias','org.alias') AND value::text ILIKE :p LIMIT 10"), {"p": pat}):
+        cand.append({"ref": r[0], "kind": kind_of(r[0]), "name": None, "matched_by": "别名" + tail, "nature": CLUE})
+    if _CJK.search(q):
         for r in conn.execute(text(
-                "SELECT subject_id, value FROM atlas_claims WHERE predicate IN ('drug.alias','org.alias') AND value::text ILIKE :p LIMIT 10"), {"p": pat}):
-            cand.append({"ref": r[0], "kind": kind_of(r[0]), "name": None, "matched_by": "别名"})
-        # 公司名：受理号、监管名单上写的中文公司名（对象册里没有这个公司对象，按名字汇集）
-        if re.search(r"[一-鿿]", q) and len(q) >= 2:
-            for r in conn.execute(text(
-                    "SELECT n, count(*) FROM (SELECT jsonb_array_elements_text(value) AS n FROM atlas_claims "
-                    "WHERE predicate = 'app.companies' AND value::text LIKE :p UNION ALL "
-                    "SELECT value #>> '{}' FROM atlas_claims WHERE predicate = 'reg.applicant' AND value::text LIKE :p) t "
-                    "WHERE n LIKE :p AND n !~ '[;；（(]' GROUP BY n ORDER BY (n = :q) DESC, 2 DESC LIMIT 6"), {"p": pat, "q": q}):
-                cand.append({"ref": NAME_ORG + r[0], "kind": "org", "name": r[0], "matched_by": "公司名（受理号、监管名单上写的）", "by_name": True, "count": r[1]})
-        # 名字补全 + 说法条数（名下 + 说到它的）
+                "SELECT n, count(*) FROM (SELECT jsonb_array_elements_text(value) AS n FROM atlas_claims "
+                "WHERE predicate = 'app.companies' AND value::text LIKE :p UNION ALL "
+                "SELECT value #>> '{}' FROM atlas_claims WHERE predicate = 'reg.applicant' AND value::text LIKE :p) t "
+                "WHERE n LIKE :p AND n !~ '[;；]' GROUP BY n ORDER BY (n = :q) DESC, 2 DESC LIMIT 6"), {"p": pat, "q": q}):
+            # 几家连写（分号隔开）的不单列；带括号的地名照列（华领医药技术（上海）有限公司 这类是正式名）
+            cand.append({"ref": NAME_ORG + r[0], "kind": "org", "name": r[0], "matched_by": "公司名（受理号、监管名单上写的，还不是对象）" + tail,
+                         "by_name": True, "count": r[1], "nature": CLUE})
+    return cand
+
+
+def is_history(day: str | None, today: date | None = None) -> bool:
+    """阶段 1 两个日期只留位置：传了早于今天（北京时间，留一天余量给别的时区）的日期就是历史口径。"""
+    if not day:
+        return False
+    from datetime import timedelta, timezone
+
+    today = today or datetime.now(timezone(timedelta(hours=8))).date()
+    try:
+        return date.fromisoformat(str(day)[:10]) < today - timedelta(days=1)
+    except ValueError:
+        return True  # 认不出的日期不悄悄按今天算
+
+
+def decide(exact_refs: list[str], others: list[dict]) -> str:
+    """几种结果说清（纯函数）：等值对上一个对象 → found；不止一个 → ambiguous；等值没对上对象但有别的候选 → not_confirmed；都没有 → not_found。"""
+    n = len(dict.fromkeys(exact_refs))
+    if n == 1:
+        return "found"
+    if n > 1:
+        return "ambiguous"
+    return "not_confirmed" if others else "not_found"
+
+
+def search(q: str, limit: int = 20, engine=None, listed_rows=None, business_date: str | None = None, known_date: str | None = None) -> dict:
+    """候选：一行一个，写类型、主名、因为什么被搜到、有几条说法、事实还是线索。只有等值对上唯一一个对象才给 exact（页面直接跳）。"""
+    t0 = time.monotonic()
+    q = (q or "").strip()
+    base = {"query": q, "exact": None, "candidates": [], "total": 0, "scope": SCOPE}
+    if is_history(business_date) or is_history(known_date):
+        return {**base, "status": "history_closed", "status_label": SEARCH_STATUS["history_closed"]}
+    if len(q) < 2:
+        return {**base, "status": "too_short", "status_label": SEARCH_STATUS["too_short"]}
+    rows_listed = _listed_rows() if listed_rows is None else listed_rows
+    with _begin(engine) as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
+        # 一、等值
+        keys = _exact_keys(q)
+        by_key = {k: EXACT_BY.get(tuple(k.split(":")[:2]), "编号完全相同") for k in keys}
+        listed_hits = listed_keys(q, rows_listed)
+        for k, by in listed_hits:
+            if not k.startswith(NAME_ORG):
+                by_key.setdefault(k, by)
+        objs = {r["object_id"]: dict(r) for r in conn.execute(
+            text("SELECT object_id, kind, name FROM atlas_objects WHERE object_id = ANY(:k)"), {"k": list(by_key)}).mappings()}
+        for (s,) in conn.execute(text(
+                "SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate IN ('reg.approval_no','drug.approval_no') AND value = CAST(:v AS jsonb) LIMIT 5"),
+                {"v": json.dumps(q, ensure_ascii=False)}):
+            by_key.setdefault(s, "批准文号完全相同")
+            objs.setdefault(s, {"object_id": s, "kind": kind_of(s), "name": None})
+        merged = _merged_into(conn, list(objs))
+        pending = merged.pop("__pending__", set())
+        exact_cand = []
+        for oid, o in sorted(objs.items(), key=lambda kv: (KIND_RANK.get(kv[1]["kind"], 9), keys.index(kv[0]) if kv[0] in keys else 99)):
+            ref = merged.get(oid, oid)
+            note = "按规则并进了另一个对象，打开的是并入后的那个" if ref != oid else None
+            exact_cand.append({"ref": ref, "kind": kind_of(ref), "name": None if ref != oid else o["name"], "matched_by": by_key[oid],
+                               "nature": FACT, "exact": True, "note": note})
+        # 中文公司全名、股票代码对上的中文名：还不是对象，按名字汇集（不算等值对上对象）
+        name_pages = []
+        names_to_check = [q] if _CJK.search(q) else []
+        names_to_check += [k[len(NAME_ORG):] for k, _ in listed_hits if k.startswith(NAME_ORG)]
+        for n in dict.fromkeys(names_to_check):
+            got = _name_org_exact(conn, n)
+            if got:
+                name_pages.append({"ref": NAME_ORG + n, "kind": "org", "name": n, "matched_by": "公司名整串相同（受理号、监管名单上写的，还不是对象，按名字汇集）",
+                                   "by_name": True, "count": got, "nature": FACT})
+        exact_refs = [c["ref"] for c in exact_cand]
+        # 二、等值没对上任何对象才退到模糊
+        fuzzy = [c for t in fuzzy_terms(q, rows_listed) for c in _fuzzy(conn, t, via=t != q)] if not exact_refs else []
+        status = decide(exact_refs, name_pages + fuzzy)
+        cand, seen = [], set()
+        for c in exact_cand + name_pages + fuzzy:
+            if c["ref"] in seen:
+                continue
+            seen.add(c["ref"])
+            cand.append(c)
         ids = [c["ref"] for c in cand if not c["ref"].startswith(NAME_ORG)]
         names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": ids}).all()) if ids else {}
-        own = dict(conn.execute(text("SELECT subject_id, count(*) FROM atlas_claims WHERE subject_id = ANY(:i) GROUP BY 1"), {"i": ids}).all()) if ids else {}
-        about = _about_counts(conn, [i for i in ids if kind_of(i) in ("drug", "org", "trial", "application")][:12])
-        for c in cand:
-            key = c["ref"]
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"ref": key, "kind": c["kind"], "kind_label": KIND_LABEL.get(c["kind"], "其他"), "name": c["name"] or names.get(key, ""),
-                        "matched_by": c["matched_by"], "claim_count": c.get("count", own.get(key, 0) + about.get(key, 0))})
-    out.sort(key=lambda c: (c["matched_by"] != "编号完全相同", KIND_RANK.get(c["kind"], 9)))
-    exact_ref = out[0]["ref"] if out and out[0]["matched_by"] == "编号完全相同" else None
-    return {"query": q, "exact": {"ref": exact_ref} if exact_ref else None, "candidates": out[:limit]}
+        counts, partial = claim_counts(conn, ids[:COUNT_MAX])
+    out = []
+    for c in cand:
+        key = c["ref"]
+        row = {"ref": key, "kind": c["kind"], "kind_label": KIND_LABEL.get(c["kind"], "其他"), "name": c["name"] or names.get(key, ""),
+               "matched_by": c["matched_by"], "nature": c["nature"], "claim_count": c.get("count", counts.get(key, 0))}
+        note = c.get("note") or ("这个药是哪个药还没认准（待人核）" if key in pending else None)
+        if note:
+            row["note"] = note
+        if not key.startswith(NAME_ORG) and (key in partial or key not in counts):
+            row["claim_count_partial"] = True
+        out.append(row)
+    exact_ref = exact_refs[0] if status == "found" else None
+    return {**base, "exact": {"ref": exact_ref} if exact_ref else None, "candidates": out[:limit], "total": len(out),
+            "status": status, "status_label": SEARCH_STATUS[status], "took_ms": int((time.monotonic() - t0) * 1000)}
 
 
-def _about_counts(conn, ids: list[str]) -> dict:
-    """几个对象各被别处的说法点到几次：一次扫（REF_PREDICATES 那几种），按值里带引号的编号数。"""
+def about_count_sql(ids: list[str]) -> tuple[str, dict]:
+    """别处说到这几个对象的条数：一次扫，每个对象一列 count(*) FILTER。小说法（几千到两万行）按值里带引号的编号比；
+    试验的试验药、申办方（各二十多万行）按 jsonb 包含比，不转文本、不用正则。纯函数，返回 (SQL, 参数)。"""
+    preds, cols, params = list(SMALL_REF), [], {"small": list(SMALL_REF)}
+    for n, i in enumerate(ids):
+        parts = [f"count(*) FILTER (WHERE predicate = ANY(:small) AND value::text LIKE :l{n})"]
+        params[f"l{n}"] = f'%"{_like(i)}"%'
+        big = BIG_REF.get(kind_of(i))
+        if big:
+            if big[0] not in preds:
+                preds.append(big[0])
+            parts.append(f"count(*) FILTER (WHERE predicate = '{big[0]}' AND value @> CAST(:j{n} AS jsonb))")
+            params[f"j{n}"] = big[1].format(json.dumps(i, ensure_ascii=False))
+        cols.append(" + ".join(parts))
+    params["preds"] = preds
+    return f"SELECT {', '.join(cols)} FROM atlas_claims WHERE predicate = ANY(:preds)", params
+
+
+def claim_counts(conn, ids: list[str]) -> tuple[dict, set]:
+    """({对象: 名下的 + 别处说到它的条数}, 只数到名下的那些)。别处的那一步单独 1 秒封顶，超了不影响搜索。"""
     if not ids:
-        return {}
-    pat = "\"(" + "|".join(re.escape(i) for i in ids) + ")\""
-    counts: dict = {}
-    for (v,) in conn.execute(text("SELECT value::text FROM atlas_claims WHERE predicate = ANY(:p) AND value::text ~ :re"), {"p": list(REF_PREDICATES), "re": pat}):
-        for m in set(re.findall(pat, v)):
-            counts[m] = counts.get(m, 0) + 1
-    return counts
+        return {}, set()
+    own = dict(conn.execute(text("SELECT subject_id, count(*) FROM atlas_claims WHERE subject_id = ANY(:i) GROUP BY 1"), {"i": ids}).all())
+    counts = {i: own.get(i, 0) for i in ids}
+    want = [i for i in ids if kind_of(i) in ("drug", "org", "application")]  # 试验不会被别的说法点到
+    if not want:
+        return counts, set()
+    sql, params = about_count_sql(want)
+    try:
+        with conn.begin_nested():
+            conn.execute(text(f"SET LOCAL statement_timeout = '{COUNT_TIMEOUT}'"))
+            row = conn.execute(text(sql), params).first()
+            conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
+    except Exception:  # noqa: BLE001 -- 数不完就只给名下的，标出来
+        return counts, set(want)
+    for i, n in zip(want, row or ()):
+        counts[i] += int(n or 0)
+    return counts, set()
 
 
 # ── 一个对象的页 ─────────────────────────────────────────────────────
@@ -362,8 +565,11 @@ def _block(conn, ref, where, params, by_name, own: bool, group, cursor, limit, s
         s = src.get(i["version_id"]) if i["version_id"] else None
         i["source"] = s
         i["source_missing"] = bool(i["version_id"]) and s is None
-    return {"count": sum(counts.values()), "groups": groups, "group": chosen,
-            "items": [{k: v for k, v in i.items() if k not in ("predicate", "version_id", "value", "group", "quote")} for i in items],
+        provenance.stamp(i)
+        i["position"] = i["label"]  # 哪个位置：原件里的哪一栏
+    out_items = [{k: v for k, v in i.items() if k not in ("predicate", "value", "group", "quote")} for i in items]
+    return {"count": sum(counts.values()), "groups": groups, "group": chosen, "items": out_items,
+            "version_unknown": provenance.unknown_count(out_items),
             "cursor": rows[-1]["claim_id"] if more and rows else None}
 
 
@@ -396,8 +602,17 @@ def page(ref: str, block: str | None = None, group: str | None = None, cursor: i
             links = _links(conn, obj, ref, where, params, by_name)
             out.update(header=_header(conn, obj, by_name), timeline=_timeline(conn, ref, where, params, by_name, sources), links=links,
                        graph=None if by_name else _graph(conn, ref), unmatched=_unmatched(conn, obj, ref, by_name, links))
+    out["provenance"] = page_provenance(out)
     out["took_ms"] = int((time.monotonic() - t0) * 1000)
     return out
+
+
+def page_provenance(out: dict) -> dict:
+    """这一页上带出处的行（名下、说到它的、并排、时间线）一共几行、几行"版本未知"。"""
+    rows = [i for b in ("own", "about") for i in ((out.get("claims") or {}).get(b) or {}).get("items", [])]
+    rows += [i for c in (out.get("claims") or {}).get("conflicts", []) for i in c.get("items", [])]
+    rows += out.get("timeline") or []
+    return {"rows": len(rows), "version_unknown": provenance.unknown_count(rows), "unknown_label": provenance.UNKNOWN}
 
 
 def _conflicts(conn, ref, sources):
@@ -416,8 +631,9 @@ def _conflicts(conn, ref, sources):
         for k, r in enumerate(rs):
             row = _claim_row(r, True, {})
             s = src.get(r["version_id"]) if r["version_id"] else None
-            its.append({**{x: row[x] for x in ("claim_id", "label", "text", "method_label", "model_judged", "event_date", "source_date", "collected_at")},
-                        "source": s, "source_missing": bool(r["version_id"]) and s is None, "latest": k == 0})
+            its.append(provenance.stamp({**{x: row[x] for x in ("claim_id", "label", "text", "method_label", "model_judged", "event_date", "source_date", "collected_at")},
+                        "source": s, "source_missing": bool(r["version_id"]) and s is None, "latest": k == 0,
+                        "position": row["label"]}, r["version_id"]))
         out.append({"label": label_of(p)[0], "items": its})
         preds.append(p)
     return out, preds
@@ -485,8 +701,9 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
             what = "进" + LIST_LABEL.get(lists[r["subject_id"]], "监管名单")
         who = names.get(r["subject_id"]) or ""
         s = src.get(r["version_id"]) if r["version_id"] else None
-        out.append({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else (what if r["predicate"] == "app.accept_date" else f"{what}：{label_of(r['predicate'])[0]}"),
-                    "claim_id": r["claim_id"], "source": s, "ref": r["subject_id"] if r["subject_id"] != ref else None})
+        out.append(provenance.stamp({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else (what if r["predicate"] == "app.accept_date" else f"{what}：{label_of(r['predicate'])[0]}"),
+                    "claim_id": r["claim_id"], "source": s, "ref": r["subject_id"] if r["subject_id"] != ref else None,
+                    "position": label_of(r["predicate"])[0]}, r["version_id"]))
     return out
 
 

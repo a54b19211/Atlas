@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from loguru import logger
 from sqlalchemy import text
 
-from core_engine import objects
+from core_engine import objects, provenance
 from core_engine.census import iter_fabric_records
 
 LISTS = {  # 名单代号 → (fabric 来源, category)
@@ -299,25 +299,52 @@ PREDICATES = ("reg.list", "reg.stage", "reg.drug_name", "reg.applicant", "reg.da
               "reg.protection", "reg.reg_class", "reg.spec", "reg.approvals", "reg.drug_diff")
 
 
-def _bundle(conn, subject_ids: list[str]) -> list[dict]:
-    """每个监管事项各说法的最新值；reg.application、reg.drug 是几条，按对象号去重取最新。"""
-    if not subject_ids:
-        return []
-    rows = conn.execute(text("SELECT subject_id, predicate, value, source_date, claim_id FROM atlas_claims "
-                             "WHERE subject_id = ANY(:ids) AND predicate LIKE 'reg.%' ORDER BY claim_id"), {"ids": subject_ids}).all()
-    out = {s: {"object_id": s, "applications": {}, "drugs": {}} for s in subject_ids}
+def origin_of(object_id: str) -> tuple[str | None, str | None]:
+    """监管事项对象编号 → (Fabric 来源, 来源里的记录号)：regulatory:cde_list:btd:<记录号> → (cde_gs, <记录号>)。认不出的给 None。"""
+    parts = object_id.split(":", 3)
+    if len(parts) == 4 and parts[1] == "cde_list":
+        return (LISTS[parts[2]][0] if parts[2] in LISTS else None), parts[3]
+    return None, (parts[-1] if len(parts) >= 3 else None)
+
+
+def bundle_rows(rows, subject_ids: list[str]) -> list[dict]:
+    """（纯函数）说法行 → 每个监管事项一行。rows 按 claim_id 升序，每行有 subject_id、predicate、value、source_date、claim_id、version_id。
+    出处（《09》每行带出处：哪份原件、哪一版、哪个位置）：
+      source_id / source_record_id  哪份原件（Fabric 来源和记录号）
+      version_id / version_label    哪一版：这一行最新那条说法出自的版本；库里没有版本号的写"版本未知"，不留空
+      field_versions                哪个位置：每一栏（阶段、药名、申请人、日期……）各自出自哪一版（值没变的栏沿用旧版本的说法）"""
+    out = {s: {"object_id": s, "applications": {}, "drugs": {}, "_fv": {}, "_last": None} for s in subject_ids}
     for r in rows:
         b = out[r.subject_id]
+        field = r.predicate.removeprefix("reg.")
         if r.predicate == "reg.application":
             b["applications"][r.value["object_id"]] = r.value
         elif r.predicate == "reg.drug":
             b["drugs"][r.value["object_id"]] = r.value
         else:
-            b[r.predicate.removeprefix("reg.")] = r.value
+            b[field] = r.value
             if r.predicate == "reg.list":
                 b["source_date"] = r.source_date.isoformat() if r.source_date else None
-    return [{**b, "applications": [v["object_id"] for v in b["applications"].values()], "drugs": list(b["drugs"].values())}
-            for b in out.values()]
+        b["_fv"][field] = r.version_id or None
+        b["_last"] = r.version_id or b["_last"]  # 升序：最后一条有版本号的就是最新的
+    result = []
+    for b in out.values():
+        fv, last = b.pop("_fv"), b.pop("_last")
+        source_id, record = origin_of(b["object_id"])
+        row = {**b, "applications": [v["object_id"] for v in b["applications"].values()], "drugs": list(b["drugs"].values()),
+               "source_id": source_id, "source_record_id": record,
+               "field_versions": {k: {"version_id": v, "version_label": provenance.label(v)} for k, v in fv.items()}}
+        result.append(provenance.stamp(row, last))
+    return result
+
+
+def _bundle(conn, subject_ids: list[str]) -> list[dict]:
+    """每个监管事项各说法的最新值；reg.application、reg.drug 是几条，按对象号去重取最新。每行带原件、版本、各栏的版本。"""
+    if not subject_ids:
+        return []
+    rows = conn.execute(text("SELECT subject_id, predicate, value, source_date, claim_id, version_id FROM atlas_claims "
+                             "WHERE subject_id = ANY(:ids) AND predicate LIKE 'reg.%' ORDER BY claim_id"), {"ids": subject_ids}).all()
+    return bundle_rows(rows, subject_ids)
 
 
 def _query(where: str, params: dict, engine=None) -> list[dict]:

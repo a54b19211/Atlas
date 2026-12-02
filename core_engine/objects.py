@@ -25,6 +25,7 @@ from loguru import logger
 from sqlalchemy import text
 
 from config.settings import APP
+from core_engine import provenance
 
 DRUG_TYPES = {"DRUG", "BIOLOGICAL", "COMBINATION_PRODUCT", "GENETIC"}
 ORG_SUFFIXES = {"inc", "ltd", "co", "llc", "corp", "corporation", "limited", "company", "plc", "gmbh", "sa", "ag", "bv"}
@@ -664,7 +665,8 @@ def _claims(conn, subject_ids: list[str], limit: int = 1000) -> list[dict]:
         "SELECT claim_id, subject_id, predicate, value, method, version_id, quote, event_date, source_date, created_at "
         "FROM atlas_claims WHERE subject_id = ANY(:s) ORDER BY created_at, claim_id LIMIT :l"),
         {"s": subject_ids, "l": limit})
-    return [{**dict(r._mapping), "created_at": r.created_at.isoformat(),
+    return [{**dict(r._mapping), "version_id": r.version_id or None, "version_label": provenance.label(r.version_id),  # 没有原件版本的写"版本未知"
+             "created_at": r.created_at.isoformat(),
              "event_date": r.event_date.isoformat() if r.event_date else None,
              "source_date": r.source_date.isoformat() if r.source_date else None} for r in rows]
 
@@ -731,7 +733,8 @@ def get_trial(nct: str, engine=None) -> dict | None:
                 "drugs": studies["value"] if studies else [],
                 "test_drugs": test_drugs["value"]["drugs"] if test_drugs else [],
                 "conditions": conditions["value"] if conditions else [],
-                "first_posted": first_posted["value"] if first_posted else None, "claims": claims}
+                "first_posted": first_posted["value"] if first_posted else None, "claims": claims,
+                "version_unknown": provenance.unknown_count(claims)}
 
 
 def org_timeline(org_id: str, engine=None) -> dict | None:
@@ -744,7 +747,8 @@ def org_timeline(org_id: str, engine=None) -> dict | None:
         trials = [r.subject_id for r in conn.execute(text(
             "SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate='trial.sponsor' "
             "AND value->>'object_id' = :o LIMIT 500"), {"o": org_id})]
-        return {**org, "trials": sorted(trials), "timeline": _claims(conn, [org_id, *trials], 2000)}
+        timeline = _claims(conn, [org_id, *trials], 2000)
+        return {**org, "trials": sorted(trials), "timeline": timeline, "version_unknown": provenance.unknown_count(timeline)}
 
 
 # ── 清库（M40-R6）──────────────────────────────────────────────────────

@@ -6,9 +6,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
 from config.settings import APP
-from core_engine import applications, listed, objects, programs, regulatory
+from core_engine import applications, listed, objects, programs, provenance, regulatory
 
 router = APIRouter(prefix="/api/objects", tags=["objects"])
+
+
+def _with_unknown(key: str, rows: list[dict]) -> dict:
+    """清单加一个数：几行的原件版本是"版本未知"（每行另有 version_id / version_label）。"""
+    return {key: rows, "version_unknown": provenance.unknown_count(rows), "unknown_label": provenance.UNKNOWN}
 
 
 class SyncIn(BaseModel):
@@ -65,7 +70,7 @@ def first_phase3(nct: str):
 @router.get("/applications")
 def applications_list(since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), apply_type: str | None = None,
                       drug_type: str | None = None):
-    return {"applications": applications.list_applications(since, apply_type, drug_type)}
+    return _with_unknown("applications", applications.list_applications(since, apply_type, drug_type))
 
 
 @router.get("/applications/quarterly")
@@ -76,17 +81,17 @@ def applications_quarterly(kind: str = Query(..., pattern="^(accept|implied)$"))
 @router.get("/regulatory")
 def regulatory_list(list: str | None = Query(None, pattern="^(btd|priority|data_protection|conditional|fda_crl)$"),
                     since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
-    return {"regulatory": regulatory.list_regulatory(list, since)}
+    return _with_unknown("regulatory", regulatory.list_regulatory(list, since))
 
 
 @router.get("/drugs/{object_id}/regulatory")
 def drug_regulatory(object_id: str):
-    return {"regulatory": regulatory.of_drug(object_id)}
+    return _with_unknown("regulatory", regulatory.of_drug(object_id))
 
 
 @router.get("/applications/{accept_no}/regulatory")
 def application_regulatory(accept_no: str):
-    return {"regulatory": regulatory.of_application(accept_no)}
+    return _with_unknown("regulatory", regulatory.of_application(accept_no))
 
 
 @router.get("/orgs/{object_id}/timeline")

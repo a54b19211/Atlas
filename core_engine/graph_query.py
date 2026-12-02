@@ -19,6 +19,7 @@ from pathlib import Path
 from loguru import logger
 
 from config.settings import APP
+from core_engine import provenance
 from core_engine.graph_build import load_rules, max_phase, phase_rank
 from core_engine.objects import drug_key, normalize_name
 
@@ -101,6 +102,66 @@ def _step(rel: str, d: dict | None, **extra) -> dict:
 def _wrap(info: dict, body: dict, relevant: list[str]) -> dict:
     nc = [n for n in info["not_connected"] if any(w in n["name"] for w in relevant)]
     return {"graph": {k: info[k] for k in ("build_id", "built_at", "skeleton", "skeleton_license")}, "not_connected": nc, **body}
+
+
+def step_claim_ids(body) -> list[int]:
+    """（纯函数）结果里每一步出处（带 rel 的小字典）的 ref 是 claim:<说法编号> 的，取出说法编号。"""
+    out = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            ref = x.get("ref")
+            if "rel" in x and isinstance(ref, str) and ref.startswith("claim:") and ref[6:].isdigit():
+                out.append(int(ref[6:]))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(body)
+    return list(dict.fromkeys(out))
+
+
+def stamp_steps(body, versions: dict) -> None:
+    """（纯函数）每一步出处写上原件版本：说法在库里有版本号的给版本号，没有的（骨架、模型判的）写"版本未知"。"""
+    if isinstance(body, dict):
+        if "rel" in body and "ref" in body:
+            ref = body.get("ref")
+            cid = int(ref[6:]) if isinstance(ref, str) and ref.startswith("claim:") and ref[6:].isdigit() else None
+            provenance.stamp(body, versions.get(cid))
+        for v in body.values():
+            stamp_steps(v, versions)
+    elif isinstance(body, list):
+        for v in body:
+            stamp_steps(v, versions)
+
+
+def attach_versions(engine, info: dict, body: dict, relevant: list[str]) -> dict:
+    """_wrap 之后给每一步出处补原件版本（图里的线只存了说法编号，版本按说法编号回说法表取，一条 SELECT）。"""
+    from sqlalchemy import text
+
+    out = _wrap(info, body, relevant)
+    ids = step_claim_ids(out)
+    versions = {}
+    if ids:
+        with engine.connect() as conn:
+            conn.execute(text("SET LOCAL statement_timeout = '5s'"))
+            versions = {r[0]: r[1] for r in conn.execute(text("SELECT claim_id, version_id FROM atlas_claims WHERE claim_id = ANY(:i)"), {"i": ids})}
+    stamp_steps(out, versions)
+    out["version_unknown"] = sum(1 for _ in _steps(out) if not _.get("version_id"))
+    return out
+
+
+def _steps(x):
+    if isinstance(x, dict):
+        if "rel" in x and "ref" in x:
+            yield x
+        for v in x.values():
+            yield from _steps(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _steps(v)
 
 
 # ── 认药、认机构 ──────────────────────────────────────────────────────
@@ -227,7 +288,7 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
     out.sort(key=lambda r: (-r["phase_rank"], -r["trial_count"], r["peer"] or ""))
     share = model_n / len(out) if out else 0.0
     label = "模型判定汇总" if share > rules["model_share_limit"] else None
-    return _wrap(info, {"drug": drug, "peer_count": len(out), "model_share": round(share, 3), "count_label": label,
+    return attach_versions(engine, info, {"drug": drug, "peer_count": len(out), "model_share": round(share, 3), "count_label": label,
                         "ledger": [{"gene": r["gene"], "peer": r["peer"], "peer_keys": r["peer_keys"]} for r in out],
                         "peers": out[:limit], "own_targets": [{"gene": s, "steps": st} for s, st in own.items()],
                         "target_status": "known" if own else "unknown",
@@ -246,7 +307,7 @@ def org_activity(engine, ref: str, limit: int = 200, build_id: int | None = None
                 f"RETURN t.nct AS nct, t.phases AS phases, t.status AS status, t.first_posted AS first_posted, m.key AS org, m.name AS org_name, "
                 f"ss{fields} AS step ORDER BY t.first_posted DESC", {"ks": [m["key"] for m in members]})
     group_known = len(members) > 1
-    return _wrap(info, {"org": key, "group_members": members, "group": "已接入" if group_known else "集团：未接入（只返回这家机构自己的试验）",
+    return attach_versions(engine, info, {"org": key, "group_members": members, "group": "已接入" if group_known else "集团：未接入（只返回这家机构自己的试验）",
                         "trial_count": len(rows), "trials": [{**{k: r[k] for k in ("nct", "phases", "status", "first_posted", "org", "org_name")},
                                                               "steps": [_step("SPONSORED_BY", r["step"])]} for r in rows[:limit]]},
                  ["申请", "监管", "交易", "集团"])
@@ -264,7 +325,7 @@ def timeline(engine, ref: str, limit: int = 500, build_id: int | None = None) ->
                "status": r["status"], "sponsor": r["sponsor"],
                "steps": [_step("TESTS", r["tt"]), *([_step("SPONSORED_BY", r["ss"])] if r["ss"] else [])]} for r in rows]
     events.sort(key=lambda e: (e["date"] == "", e["date"]))  # 日期缺的排最后
-    return _wrap(info, {"drug": drug, "event_count": len(events), "events": events[:limit],
+    return attach_versions(engine, info, {"drug": drug, "event_count": len(events), "events": events[:limit],
                         "undated": sum(1 for e in events if not e["date"])}, ["申请", "监管"])
 
 

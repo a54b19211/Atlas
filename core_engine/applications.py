@@ -16,7 +16,7 @@ from pathlib import Path
 from loguru import logger
 from sqlalchemy import text
 
-from core_engine import objects
+from core_engine import objects, provenance
 from core_engine.census import iter_fabric_records
 
 RULES_FILE = Path(__file__).resolve().parents[1] / "ontology" / "applications.json"
@@ -184,18 +184,29 @@ def list_applications(since: str | None = None, apply_type: str | None = None, d
     """application 对象清单：每个受理号各说法的最新值；since 是承办日期不早于；一次最多 LIST_CAP 行，承办日期新的在前。"""
     from db.session import get_engine
 
-    sql = ("WITH l AS (SELECT DISTINCT ON (subject_id, predicate) subject_id, predicate, value FROM atlas_claims "
+    sql = ("WITH l AS (SELECT DISTINCT ON (subject_id, predicate) subject_id, predicate, value, version_id, claim_id FROM atlas_claims "
            "WHERE predicate = ANY(:preds) ORDER BY subject_id, predicate, claim_id DESC), "
-           "p AS (SELECT subject_id, jsonb_object_agg(predicate, value) AS v FROM l GROUP BY subject_id) "
-           "SELECT subject_id, v FROM p WHERE (CAST(:since AS text) IS NULL OR v->>'app.accept_date' >= :since) "
+           "p AS (SELECT subject_id, jsonb_object_agg(predicate, value) AS v, jsonb_object_agg(predicate, version_id) AS vv, "
+           "(array_agg(version_id ORDER BY claim_id DESC) FILTER (WHERE version_id IS NOT NULL))[1] AS last_ver FROM l GROUP BY subject_id) "
+           "SELECT subject_id, v, vv, last_ver FROM p WHERE (CAST(:since AS text) IS NULL OR v->>'app.accept_date' >= :since) "
            "AND (CAST(:apply AS text) IS NULL OR v->>'app.apply_type' = :apply) "
            "AND (CAST(:dtype AS text) IS NULL OR v->>'app.drug_type' = :dtype) "
            "ORDER BY v->>'app.accept_date' DESC NULLS LAST, subject_id LIMIT :cap")
     with (engine or get_engine()).connect() as conn:
         rows = conn.execute(text(sql), {"preds": list(LIST_PREDICATES), "since": since or None, "apply": apply_type or None,
                                         "dtype": drug_type or None, "cap": LIST_CAP}).all()
-    return [{"object_id": r.subject_id, "accept_no": r.subject_id.split(":", 2)[2],
-             **{p.removeprefix("app."): r.v.get(p) for p in LIST_PREDICATES}} for r in rows]
+    return [list_row(r.subject_id, r.v, r.vv, r.last_ver) for r in rows]
+
+
+def list_row(subject_id: str, values: dict, versions: dict | None, last_version: str | None) -> dict:
+    """（纯函数）受理号清单的一行，带出处：version_id / version_label 是这一行最新那条说法出自的原件版本，
+    field_versions 是每一栏各自出自哪一版；库里没有版本号的写"版本未知"。"""
+    versions = versions or {}
+    row = {"object_id": subject_id, "accept_no": subject_id.split(":", 2)[2],
+           **{p.removeprefix("app."): values.get(p) for p in LIST_PREDICATES},
+           "field_versions": {p.removeprefix("app."): {"version_id": versions.get(p) or None, "version_label": provenance.label(versions.get(p))}
+                              for p in LIST_PREDICATES if p in values}}
+    return provenance.stamp(row, last_version)
 
 
 def quarterly(kind: str, engine=None) -> dict:
