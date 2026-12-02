@@ -60,6 +60,11 @@ def _pair(kind: str, payload: dict) -> tuple[str, str | None]:
     return payload["org_a"], payload["org_b"]
 
 
+def squash(name: str | None) -> str:
+    """去掉大小写、空格、连字符（各种横线）后的样子：“只差大小写、空格、连字符”这条理由只在这个样子相同时才成立。"""
+    return "".join(ch for ch in (name or "").casefold() if not ch.isspace() and ch not in "-‐‑‒–—―−_")
+
+
 def judgment_key(kind: str, a: str, b: str | None) -> str:
     x, y = sorted((a, b or ""))
     return f"{kind}|{x}|{y}"
@@ -120,8 +125,11 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
         reason_code = None
     with _engine(engine).connect() as conn:  # 两边都要有看得见的出处（试验，或清单那行的来历说明）才让判；还要是分给他的
         _timeout(conn)
-        if not ev.all_visible(ev.sides_for(conn, obj, oth)):
+        sides = ev.sides_for(conn, obj, oth)
+        if not ev.all_visible(sides):
             raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
+        if reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
+            raise ReviewError(422, "reason_mismatch", "这两个写法去掉大小写、空格、连字符后并不相同，不能选“只差大小写、空格、连字符”")
         if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='judgment' AND item_key=:k AND assignee=:a"),
                             {"k": judgment_key(kind, obj, oth), "a": submitter}).first():
             raise ReviewError(409, "not_assigned", "这一条没有分给你")

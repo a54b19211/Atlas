@@ -315,9 +315,9 @@ def test_same_needs_one_of_the_configured_reasons_and_other_needs_a_real_note(wo
         S.submit(kind="same_drug", payload={"drug_a": A, "drug_b": B, "verdict": "same", "note": "嗯"}, object_id=None, other_id=None,
                  submitter="u111aaa", group_id="g1", note="嗯", expect_claim_id=None, reason_code="other", engine=world)
     assert e.value.code == "reason_note"
-    out = sub_drug(world, reason="case_space_hyphen", seconds=42)
+    out = sub_drug(world, reason="salt_form", seconds=42)
     row = S.list_submissions(group_id=None, submitter=None, status=None, engine=world)["rows"][0]
-    assert row["id"] == out["id"] and row["reason_code"] == "case_space_hyphen" and row["seconds"] == 42
+    assert row["id"] == out["id"] and row["reason_code"] == "salt_form" and row["seconds"] == 42
     assert {r["code"] for r in S.reasons()["same_reasons"]} >= {"same_id", "other"}
 
 
@@ -374,3 +374,15 @@ def test_an_item_goes_to_two_people_at_most_whatever_the_order(world, tmp_path):
     assert S.next_item(labeler="u5aaaa5", group_id="g1", engine=world)["item_id"] is None  # 没有可分的了
     with world.connect() as c:
         assert c.execute(text("SELECT max(n) FROM (SELECT count(*) n FROM review_assignments GROUP BY task, item_key) t")).scalar_one() == 2
+
+
+def test_the_case_space_hyphen_reason_holds_only_when_the_writings_are_the_same_once_squashed(world):
+    assert S.squash("MIL-162 ") == S.squash("mil 162") == "mil162" and S.squash("MIL162") != S.squash("MIL62")
+    with pytest.raises(S.ReviewError) as e:  # DrugA、DrugB 差一个字母：这条理由选不了
+        sub_drug(world, reason="case_space_hyphen")
+    assert e.value.status == 422 and e.value.code == "reason_mismatch"
+    with world.begin() as c:
+        obj(c, "drug:dev_code:HRS-1", "drug", "HRS-1")
+        obj(c, "drug:dev_code:hrs1", "drug", "hrs 1")
+        trial(c, "NCT09", sponsor=ORG, drugs=["drug:dev_code:HRS-1", "drug:dev_code:hrs1"], conds=["X"], phase=["PHASE1"], quote="HRS-1")
+    assert sub_drug(world, a="drug:dev_code:HRS-1", b="drug:dev_code:hrs1", reason="case_space_hyphen")["status"] == "pending_teacher"
