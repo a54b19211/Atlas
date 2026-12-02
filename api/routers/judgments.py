@@ -97,7 +97,7 @@ def revoke(body: RevokeIn, by: str = Depends(reviewer)):
 
 
 @router.get("/pending")
-def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug_name|same_company|drug_link)$"), limit: int = Query(2000, ge=1, le=5000)):
+def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug_name|same_company|drug_link)$"), limit: int = Query(2000, ge=1, le=100000)):  # 雷达按种类整张读（是不是药名 8,000 多行），不能截在 5,000
     return _run(judgments.pending, kind=kind, limit=limit)
 
 

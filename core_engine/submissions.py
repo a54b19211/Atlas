@@ -228,11 +228,16 @@ SUB_COLS = ("id, kind, object_id, other_id, submitter, group_id, submitted_at, s
             "judgment_id, expect_claim_id, payload, choice, reason_code, seconds, source_opened, program_pick, program_pick_shown, disagree_note")
 
 
+# 这条提交通过时写的判断后来被撤销了（提交表的 status 仍是 approved）：雷达"已占"和 teacher-batch 都不再算它
+REVOKED_COL = ("EXISTS (SELECT 1 FROM atlas_claims rv WHERE rv.predicate = 'human.judgment' "
+               "AND rv.value->>'revokes' = judgment_submissions.judgment_id::text) AS judgment_revoked")
+
+
 def list_submissions(*, group_id: str | None, submitter: str | None, status: str | None, limit: int = 500, engine=None) -> dict:
     with _engine(engine).connect() as conn:
         _timeout(conn)
         rows = conn.execute(text(
-            f"SELECT {SUB_COLS} FROM judgment_submissions WHERE (CAST(:g AS text) IS NULL OR group_id = :g) "
+            f"SELECT {SUB_COLS}, {REVOKED_COL} FROM judgment_submissions WHERE (CAST(:g AS text) IS NULL OR group_id = :g) "
             "AND (CAST(:s AS text) IS NULL OR submitter = :s) AND (CAST(:t AS text) IS NULL OR status = :t) ORDER BY id DESC LIMIT :l"),
             {"g": group_id, "s": submitter, "t": status, "l": limit}).mappings().all()
     return {"count": len(rows), "rows": [_sub_row(r) for r in rows]}
@@ -296,7 +301,7 @@ def teacher_batch_status(engine=None) -> dict:
     with _engine(engine).connect() as conn:
         _timeout(conn)
         subs = {}
-        for r in conn.execute(text(f"SELECT {SUB_COLS} FROM judgment_submissions WHERE object_id = ANY(:o) AND kind IN ('drug_link', 'not_drug_name') "
+        for r in conn.execute(text(f"SELECT {SUB_COLS}, {REVOKED_COL} FROM judgment_submissions WHERE object_id = ANY(:o) AND kind IN ('drug_link', 'not_drug_name') "
                                    "ORDER BY id"), {"o": ids}).mappings():
             subs.setdefault(r["object_id"], []).append(dict(r))
         live = {}  # 对象上还有效（没撤销）的认药判断和它的锚点
@@ -308,7 +313,7 @@ def teacher_batch_status(engine=None) -> dict:
     out = []
     for x in items:
         mine = subs.get(x["object_id"], [])
-        approved = [s for s in mine if s["status"] == "approved"]
+        approved = [s for s in mine if s["status"] == "approved" and not s["judgment_revoked"]]  # 判断已撤销的提交不算
         j = live.get(x["object_id"])
         if j:
             state = "correct" if j["anchor"] == x["expect_anchor"] else "wrong"

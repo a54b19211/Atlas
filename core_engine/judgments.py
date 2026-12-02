@@ -667,7 +667,8 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "same_company"):
         rows += companies["rows"]
     rows.sort(key=lambda r: (not r.get("first"), -r["trials"], r["object"]["name"] or "", r["object"]["id"]))
-    link_rows.sort(key=lambda r: (r["tier"], -r["trials"], r["object"]["name"] or ""))
+    # 只给老师的排最前：雷达只取前 5,000 行，4 档的老师条原来排在后面取不到（学生池本来就滤掉它们，其余顺序不变）
+    link_rows.sort(key=lambda r: (not r.get("teacher_only"), r["tier"], -r["trials"], r["object"]["name"] or ""))
     rows += link_rows
     tiers = Counter(g["tier"] for g in groups)
     return {"counts": counts, "rows": rows[:limit], "drug_link_objects": len(links),

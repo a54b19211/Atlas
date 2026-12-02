@@ -128,3 +128,25 @@ def test_same_drug_rows_carry_the_program_pick(world):
                   {"s": REP, "v": json.dumps({"object_id": LONELY, "status": "待人核", "evidence": "写法相近"})})
     rows = judgments.pending(kind="same_drug", engine=world)["rows"]
     assert rows and all(r["program_pick"] == "possibly_same" for r in rows)
+
+
+def test_teacher_only_rows_come_first_and_a_revoked_approval_no_longer_counts(world, tmp_path, monkeypatch):
+    f = tmp_path / "batch.json"
+    f.write_text(json.dumps({"subclass": "dev_code/corroborated", "items": [{"object_id": REP, "name": "x", "why": "random", "expect_anchor": "skeleton:CHEMBL940"}]}),
+                 encoding="utf-8")
+    monkeypatch.setattr(judgments, "TEACHER_BATCH_FILE", f)
+    with world.begin() as c:  # 再放一条比它档更靠前的普通认药行
+        obj(c, NEW, "drug", "Zzqx 5mg/day other")
+        c.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method) VALUES (:s, 'drug.identity', CAST(:v AS jsonb), 'registry')"),
+                  {"s": NEW, "v": json.dumps({"anchor": {"type": "human"}, "status": "human", "step": "gate", "reason": "转人工", "candidates": []})})
+    links = [r for r in judgments.pending(kind="drug_link", engine=world)["rows"] if r["kind"] == "drug_link"]
+    assert links[0]["object"]["id"] == REP and links[0]["teacher_only"]
+    sid = submit(world, who=T1)["id"]
+    jid = S.approve(sid, decided_by=T2, engine=world)["judgment_id"]
+    assert S.teacher_batch_status(engine=world)["correct"] == 1
+    with world.begin() as c:
+        judgments.revoke(c, judgment_id=jid, note="验收撤销", by=T2)
+    st = S.teacher_batch_status(engine=world)
+    assert st["open"] == 1 and st["unsure"] == 0  # 通过后又撤销：回到没判，不算拿不准
+    row = next(r for r in S.list_submissions(group_id=None, submitter=None, status=None, engine=world)["rows"] if r["id"] == sid)
+    assert row["status"] == "approved" and row["judgment_revoked"] is True
