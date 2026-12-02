@@ -485,7 +485,9 @@ def link_groups(links: list[dict], dt: dict, prio: dict) -> list[dict]:
             g["ncts"] = sorted(set(g["ncts"]) | set(dt.get(x["subject_id"], [])))
             g["over_revoked"] = g["over_revoked"] or over
             if tier < g["tier"]:
-                g["tier"], g["object_id"], g["name"], g["reason"] = tier, x["subject_id"], x["name"], why
+                g["tier"], g["reason"] = tier, why
+            if x["subject_id"] < g["object_id"]:  # 代表对象固定取编号最小的（M69：分条键要稳）
+                g["object_id"], g["name"] = x["subject_id"], x["name"]
     return list(groups.values())
 
 

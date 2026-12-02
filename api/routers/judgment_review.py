@@ -10,6 +10,17 @@ from core_engine import submissions as S
 ACCOUNT = r"^[A-Za-z0-9_-]{2,40}$"  # 账号编号；中文人名过不了这条
 MODELS = {"country": CountryIn, "same_drug": SameDrugIn, "same_company": SameCompanyIn}
 
+class DrugLinkIn(BaseModel):
+    """认药：学生对一个写法（代表药对象）选候选、都不是、不是药名或拿不准。后三种不带 anchor。"""
+    model_config = ConfigDict(extra="forbid")
+    drug: str = Field(min_length=3, max_length=300)
+    anchor: str | None = Field(None, max_length=300)
+    suggested_name: str | None = Field(None, max_length=120)
+    note: str = Field(min_length=1, max_length=500)
+    verdict: str | None = None  # 占位：提交接口对没有"是/不是"的选项会填一个
+
+MODELS["drug_link"] = DrugLinkIn
+
 subs = APIRouter(prefix="/api/judgments/submissions", tags=["submissions"])
 labels = APIRouter(prefix="/api/labels", tags=["labels"])
 evidence = APIRouter(prefix="/api/judgments", tags=["evidence"])
@@ -18,7 +29,7 @@ assign = APIRouter(prefix="/api/assignments", tags=["assignments"])
 
 class SubmitIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: str = Field(pattern="^(country|same_drug|same_company)$")
+    kind: str = Field(pattern="^(country|same_drug|same_company|drug_link)$")
     payload: dict
     object_id: str | None = Field(None, max_length=300)
     other_id: str | None = Field(None, max_length=300)
@@ -26,7 +37,7 @@ class SubmitIn(BaseModel):
     group_id: str = Field(pattern=ACCOUNT)
     note: str = Field(min_length=1, max_length=500)
     expect_claim_id: int | None = None
-    choice: str | None = Field(None, pattern="^(unsure|not_drug)$")  # 空＝是/不是；这两个只记意见，不写说法
+    choice: str | None = Field(None, pattern="^(unsure|not_drug|none_of_these)$")  # 空＝是/不是；这两个只记意见，不写说法
     reason_code: str | None = Field(None, max_length=40)
     seconds: int | None = Field(None, ge=0, le=86400)
 
@@ -173,3 +184,26 @@ def answer(item_id: int, body: LabelIn, _: str = Depends(require_admin)):
 @labels.post("/{item_id}/decide")
 def decide(item_id: int, body: DecideIn, _: str = Depends(require_admin)):
     return _run(S.decide, item_id=item_id, **body.model_dump())
+
+
+@evidence.get("/drug-link")
+def drug_link_rows(objects: str = Query(..., min_length=3, max_length=6000)):
+    """认药一页的题：每个写法（代表药对象）的候选（最多 5 个，带来源和候选卡）、写法一边的依据、同写法另外几个跟着连、理由里程序算得出不成立的。内网读口，给雷达后端一次取一页（最多 20 个）。"""
+    from core_engine import drug_link_view as D
+    from core_engine import judgments as J
+
+    ids = [x for x in objects.split(",") if x][:20]
+
+    def run(engine=None):
+        from db.session import get_engine
+
+        out = []
+        with (engine or get_engine()).connect() as conn:
+            for oid in ids:
+                v = D.view(conn, oid)
+                cands = [{**c, "reasons_allowed": D.reasons_allowed(v["name"], c)} for c in v["candidates"]]
+                out.append({"object_id": oid, "name": v["name"], "ok": v["ok"], "candidates": cands, "spelling_side": v["spelling_side"],
+                            "follow_n": len(J.spelling_followers(conn, oid, {}))})
+        return {"rows": out}
+
+    return _run(run)

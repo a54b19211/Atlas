@@ -12,11 +12,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from core_engine import companies as co
+from core_engine import drug_link_view as dlv
 from core_engine import evidence as ev
 from core_engine import judgments
 
 SQL_TIMEOUT = "30s"
-KINDS = ("country", "same_drug", "same_company")
+KINDS = ("country", "same_drug", "same_company", "drug_link")
+DRUG_LINK_CHOICES = (None, "unsure", "not_drug", "none_of_these")  # 认药：认到某个候选（空）、拿不准、这不是药名、都不是；后三种只记意见，不写说法
+KIND_FN = {"drug_link": "link_drug"}  # 学生提交的种类名到判断函数表里的名字
 KNOWN_CSV = Path("/data/dumps-zk/zk_legacy-entity_merge_log-人工-M68第一批标准答案-20261202.csv")
 REASONS_JSON = Path(__file__).resolve().parents[1] / "config" / "review_reasons.json"
 ANSWERS = ("same", "different", "unsure", "not_drug")
@@ -55,6 +58,8 @@ def _timeout(conn):
 def _pair(kind: str, payload: dict) -> tuple[str, str | None]:
     if kind == "country":
         return payload["org_id"], None
+    if kind == "drug_link":
+        return payload["drug"], None
     if kind == "same_drug":
         return payload["drug_a"], payload["drug_b"]
     return payload["org_a"], payload["org_b"]
@@ -87,7 +92,10 @@ def claim(*, task: str, assignee: str, group_id: str, want: int, candidates: lis
                 continue
             if conn.execute(text("SELECT count(*) FROM review_assignments WHERE task=:t AND item_key=:k"), {"t": task, "k": key}).scalar_one() >= 2:
                 continue
-            if task == "judgment" and not ev.all_visible(ev.sides_for(conn, c["object_id"], c.get("other_id"))):
+            if task == "judgment" and key.startswith("drug_link|"):  # 认药：写法一边有出处、至少一个候选有卡才发（候选现算）
+                if not dlv.view(conn, c["object_id"])["ok"]:
+                    continue
+            elif task == "judgment" and not ev.all_visible(ev.sides_for(conn, c["object_id"], c.get("other_id"))):
                 continue
             conn.execute(text("INSERT INTO review_assignments (task, item_key, assignee, group_id) VALUES (:t, :k, :a, :g)"),
                          {"t": task, "k": key, "a": assignee, "g": group_id})
@@ -113,9 +121,23 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
     if (object_id and object_id != obj) or (other_id and other_id != oth):
         raise ReviewError(400, "mismatch", "object_id、other_id 和 payload 里的对象对不上")
     payload = {k: v for k, v in payload.items() if k != "expect_claim_id"}
-    if choice not in (None, "unsure", "not_drug") or (choice == "not_drug" and kind != "same_drug"):
+    if kind == "drug_link":
+        if choice not in DRUG_LINK_CHOICES:
+            raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
+    elif choice not in (None, "unsure", "not_drug") or (choice == "not_drug" and kind != "same_drug"):
         raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
-    if choice is None and payload.get("verdict") == "same" and kind in ("same_drug", "same_company"):
+    if kind == "drug_link":
+        if choice is None:
+            if not payload.get("anchor"):
+                raise ReviewError(400, "bad_candidate", "没有选候选")
+            cfg = reasons()
+            if reason_code not in {r["code"] for r in cfg["same_reasons"]}:
+                raise ReviewError(422, "reason_required", "认到某一个候选要从理由里选一条")
+            if reason_code == "other" and len((note or "").strip()) < cfg.get("other_note_min", 6):
+                raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
+        else:
+            reason_code = None
+    elif choice is None and payload.get("verdict") == "same" and kind in ("same_drug", "same_company"):
         cfg = reasons()
         if reason_code not in {r["code"] for r in cfg["same_reasons"]}:
             raise ReviewError(422, "reason_required", "选“是同一个”要从理由里选一条")
@@ -125,10 +147,26 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
         reason_code = None
     with _engine(engine).connect() as conn:  # 两边都要有看得见的出处（试验，或清单那行的来历说明）才让判；还要是分给他的
         _timeout(conn)
-        sides = ev.sides_for(conn, obj, oth)
-        if not ev.all_visible(sides):
-            raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
-        if reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
+        if kind == "drug_link":
+            v = dlv.view(conn, obj)
+            if not v["ok"]:
+                raise ReviewError(409, "no_evidence", "这一条的写法没有出处或没有可选的候选，先不能判")
+            sides = [v["spelling_side"]]
+            if choice is None:
+                cand = dlv.find(conn, obj, payload["anchor"])
+                if not cand:
+                    raise ReviewError(400, "bad_candidate", "这个候选不在程序给的候选里")
+                allowed = dlv.reasons_allowed(v["name"], cand)
+                if reason_code in allowed and not allowed[reason_code]:
+                    raise ReviewError(422, "reason_mismatch", "这个理由对这个写法和候选不成立")
+                payload = {**payload, "cand": {k: cand[k] for k in ("cid", "anchor", "name", "source", "source_text", "card")}}
+                if expect_claim_id is None:  # 通过时对象被别人改过就挡下
+                    expect_claim_id = conn.execute(text("SELECT max(claim_id) FROM atlas_claims WHERE subject_id = :o AND predicate = 'drug.identity'"), {"o": obj}).scalar()
+        else:
+            sides = ev.sides_for(conn, obj, oth)
+            if not ev.all_visible(sides):
+                raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
+        if kind != "drug_link" and reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
             raise ReviewError(422, "reason_mismatch", "这两个写法去掉大小写、空格、连字符后并不相同，不能选“只差大小写、空格、连字符”")
         if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='judgment' AND item_key=:k AND assignee=:a"),
                             {"k": judgment_key(kind, obj, oth), "a": submitter}).first():
@@ -186,7 +224,7 @@ def approve(sid: int, *, decided_by: str, engine=None) -> dict:
                 conn.execute(text("UPDATE judgment_submissions SET status='approved', decided_by=:d, decided_at=NOW() WHERE id=:i"),
                              {"d": decided_by, "i": sid})
                 return {"ok": True, "id": sid, "status": "approved", "judgment_id": None, "affected": None}
-            fn = judgments.JUDGMENT_KINDS[s["kind"]]
+            fn = judgments.JUDGMENT_KINDS[KIND_FN.get(s["kind"], s["kind"])]
             kw = {**s["payload"], "by": decided_by}
             if s["expect_claim_id"] is not None:
                 kw["expect_claim_id"] = s["expect_claim_id"]
