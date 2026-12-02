@@ -1,0 +1,298 @@
+"""
+《09》本体函数里链一的两个 ★：产品.档案、成分.产品列表。只读。页面、卡、问答都调这里，不各自查库。
+
+固定入参：业务日、所知日（阶段 1 只按今天算；传了别的日子就回“这个历史口径还没开放”，不悄悄给今天的答案）。
+固定五样输出：清单（每行带出处：原件、哪一版、哪一栏，标“事实”或“线索”）、合计数（按清单里不重复的对象数，线索不计）、
+口径声明、状态（正常 / 覆盖不全 / 对象没认准 / 撞到多个候选请选）、函数版本。
+取数的地方两种：DbSource 读对象册和说法表（正式用）；PreviewSource 读预演文件（库里还没写时本地看小样、测试用）。
+另：找对象、出处两个 ★ 复用对象页现有的 search 和 fetch_sources，不另写。
+"""
+import time
+from datetime import date
+
+from sqlalchemy import text
+
+from core_engine import products as P
+
+VERSION = {"产品.档案": "1", "成分.产品列表": "1"}
+STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认准", "ambiguous": "撞到多个候选请选"}
+NOT_OPEN = "这个历史口径还没开放"
+CATALOG_FULLY_LOADED = False  # 目录集整批进对象册（阶段 2）以后改成 True，成分.产品列表 才可能报“正常”
+CLUE = "可能相关，待核对"
+
+# 药学七个方向在“上市产品”这一层的槽位（《08》第三节）：只建不填，页面一律写“未知”。挂在成分层的方向只写一句去哪看。
+SLOTS = (
+    ("制剂", ("给药途径", "释药和递送技术", "关键辅料", "处方工艺要点", "改良型新药的类别")),
+    ("质量", ("质量事件（检查缺陷、警告信、召回）", "缺陷对应的法规条款", "严重程度", "处置和整改")),
+    ("药理", ("挂在成分层：靶点、作用机制、通路、药代药效、毒理",)),
+    ("临床药学", ("说明书（各版本）", "黑框警告", "禁忌", "相互作用", "特殊人群", "用法用量", "安全通讯、撤市")),
+    ("药事管理", ("一致性评价", "数据保护期", "医保目录", "集采中选", "挂网价")),
+    ("中药", ("不适用于化学药品；中药产品的注册分类、保护级别和期限、同名同方",)),
+    ("生物药", ("挂在成分层：形态、结构、生物类似药的参照药",)),
+)
+SECTION_ORDER = ("身份", "名字", "属性", "成分", "上市许可持有人", "生产企业")
+
+
+def _today() -> str:
+    return date.today().isoformat()
+
+
+def _refuse_dates(business_date, known_date) -> bool:
+    return any(d not in (None, "", _today()) for d in (business_date, known_date))
+
+
+def _shell(fn: str, params: dict) -> dict:
+    return {"function": fn, "version": VERSION[fn], "params": params, "rows": [], "clues": [], "total": None, "statement": "", "status": None}
+
+
+def _status(code: str, note: str = "") -> dict:
+    return {"code": code, "text": STATUS[code], "note": note}
+
+
+def live_claims(claims: list[dict]) -> list[dict]:
+    """去掉被撤回批次写的说法。撤回、恢复按说法编号先后算，最后一条算数。"""
+    state: dict = {}
+    for c in sorted(claims, key=lambda c: c.get("claim_id") or 0):
+        if c["predicate"] in (P.RETRACT, P.RESTORE):
+            state[(c["value"] or {}).get("batch")] = c["predicate"] == P.RETRACT
+    dead = {b for b, gone in state.items() if gone}
+    return [c for c in claims if c["predicate"] in P.PREDICATES and (c["value"] or {}).get("batch") not in dead]
+
+
+# ── 取数：正式库 ─────────────────────────────────────────────────────────
+class DbSource:
+    def __init__(self, engine=None, sources=None):
+        from core_engine import object_page
+
+        self.engine = engine
+        self._sources = sources or object_page.fetch_sources
+
+    def _conn(self):
+        from db.session import get_engine
+
+        return (self.engine or get_engine()).connect()
+
+    def object(self, ref: str) -> dict | None:
+        with self._conn() as c:
+            r = c.execute(text("SELECT object_id, kind, id_scheme, id_value, name FROM atlas_objects WHERE object_id = :o"), {"o": ref}).mappings().first()
+            return dict(r) if r else None
+
+    def claims(self, ref: str) -> list[dict]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(text(
+                "SELECT claim_id, subject_id, predicate, value, method, version_id, quote, event_date, source_date, created_at FROM atlas_claims "
+                "WHERE subject_id = :o AND predicate LIKE 'product.%' ORDER BY claim_id"), {"o": ref}).mappings()]
+
+    def products_of(self, drug_ref: str) -> list[str]:
+        with self._conn() as c:
+            return [r[0] for r in c.execute(text("SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate = 'product.ingredient' "
+                                                 "AND value->>'object_id' = :d LIMIT 2000"), {"d": drug_ref})]
+
+    def drugs(self, oids: list[str]) -> dict:
+        if not oids:
+            return {}
+        with self._conn() as c:
+            ident = P.load_identity(c, oids)
+            names = dict(c.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"), {"o": list(oids)}).all())
+        return {o: {"name": names.get(o) or o.split(":")[-1], "ident": ident} for o in oids if o in names}
+
+    def brand_objects(self, ref: str, keys: set[str]) -> list[dict]:
+        with self._conn() as c:
+            return P.brand_objects(c, keys)
+
+    def sources(self, vids: list[str]) -> dict:
+        return self._sources(vids)
+
+
+# ── 取数：预演文件（库里还没写）──────────────────────────────────────────
+class PreviewSource:
+    def __init__(self, plan: dict):
+        self.plan = plan
+        self.ctx = plan.get("context") or {}
+        self._claims = [{**c, "claim_id": i + 1, "created_at": None} for i, c in enumerate(plan["claims"])]
+
+    def object(self, ref):
+        return next((dict(o) for o in self.plan["objects"] if o["object_id"] == ref), None)
+
+    def claims(self, ref):
+        return [c for c in self._claims if c["subject_id"] == ref]
+
+    def products_of(self, drug_ref):
+        return list(dict.fromkeys(c["subject_id"] for c in self._claims if c["predicate"] == "product.ingredient"
+                                  and (c["value"] or {}).get("object_id") == drug_ref))
+
+    def drugs(self, oids):
+        known = self.ctx.get("drugs") or {}
+        ident = {o: {"status": d.get("status"), "audit": d.get("audit"), "anchor": {"type": "skeleton"} if d.get("status") == "matched" else {}}
+                 for o, d in known.items()}
+        return {o: {"name": known[o]["name"], "ident": ident} for o in oids if o in known}
+
+    def brand_objects(self, ref, keys):
+        return (self.ctx.get("brand_objects") or {}).get(ref, [])
+
+    def sources(self, vids):
+        s = self.ctx.get("sources") or {}
+        return {v: s[v] for v in vids if v in s}
+
+
+# ── 一行的出处 ───────────────────────────────────────────────────────────
+def _source(c: dict, src_map: dict) -> dict:
+    s = src_map.get(c.get("version_id")) or {}
+    v = c.get("value") or {}
+    seen = s.get("first_seen_at") or (c.get("created_at").isoformat() if hasattr(c.get("created_at"), "isoformat") else None)
+    return {"doc": P.SOURCE_LABEL, "title": s.get("title") or "", "url": s.get("url"), "version_id": c.get("version_id"),
+            "version": f"{str(seen)[:10]} 采到的那一版" if seen else "采到的那一版", "at": v.get("at") or "", "quote": c.get("quote") or "",
+            "published_at": s.get("published_at"), "missing": bool(c.get("version_id")) and not s}
+
+
+def _valid(v: dict) -> dict:
+    return {"from": v.get("valid_from") or "未知", "to": v.get("valid_to") or "未知"}
+
+
+# ── 产品.档案 ────────────────────────────────────────────────────────────
+def product_profile(ref: str, business_date: str | None = None, known_date: str | None = None, src=None) -> dict:
+    out = _shell("产品.档案", {"产品": ref, "业务日": business_date or _today(), "所知日": known_date or _today()})
+    if _refuse_dates(business_date, known_date):
+        return {**out, "refused": NOT_OPEN, "statement": NOT_OPEN + "：阶段 1 只按今天的归属、今天所知算。"}
+    src = src or DbSource()
+    obj = src.object(ref) if ref.startswith(P.KIND + ":") else None
+    if not obj:
+        return {**out, "status": _status("unresolved", "没有这个上市产品"), "statement": "没有找到这个批准文号对应的上市产品。"}
+    claims = live_claims(src.claims(ref))
+    if not claims:
+        return {**out, "status": _status("unresolved", "这个产品写入的说法已整批撤回"), "statement": "这个产品写入的说法已整批撤回，不再列出。",
+                "product": {"name": obj["name"], "approval_no": obj["id_value"], "country": P.COUNTRY}}
+    smap = src.sources([c["version_id"] for c in claims if c.get("version_id")])
+    ing_refs = [r for c in claims if c["predicate"] == "product.ingredient"
+                for r in ([c["value"].get("object_id")] if c["value"].get("object_id") else []) + list(c["value"].get("candidate_refs") or [])]
+    drugs = src.drugs(list(dict.fromkeys(ing_refs)))
+    rows = []
+    first = claims[0]
+    ident_src = {**_source(first, smap), "at": P.COL["approval_no"], "quote": f"{P.COL['approval_no']}：{obj['id_value']}"}
+    rows.append({"section": "身份", "label": "国家或地区", "text": P.COUNTRY, "nature": "事实", "source": ident_src})
+    rows.append({"section": "身份", "label": "批准文号", "text": obj["id_value"], "nature": "事实", "source": ident_src})
+    labels = {"product.dosage_form": "剂型", "product.strength": "规格", "product.approval_date": "批准日期", "product.is_reference": "参比制剂",
+              "product.catalog_class": "收录类别"}
+    for c in claims:
+        v, s = c["value"], _source(c, smap)
+        if c["predicate"] == "product.alias":
+            rows.append({"section": "名字", "label": v["kind"], "text": v["text"], "nature": "事实", "source": s})
+        elif c["predicate"] in labels:
+            rows.append({"section": "属性", "label": labels[c["predicate"]], "text": v["text"], "nature": "事实", "source": s})
+        elif c["predicate"] in ("product.holder", "product.manufacturer"):
+            sec = "上市许可持有人" if c["predicate"] == "product.holder" else "生产企业"
+            row = {"section": sec, "label": sec + (f"（{v['note']}）" if v.get("note") else ""), "text": v["name"], "nature": "事实",
+                   "company": v.get("company") or "公司未认准", "valid": _valid(v), "source": s}
+            if c["predicate"] == "product.manufacturer":  # 不建场地对象：地址照原件（目录集没写），同名几个厂区分不开
+                row.update(address=v.get("address") or "原件没写", site=v.get("site") or P.SITE_UNSPLIT)
+            rows.append(row)
+        elif c["predicate"] == "product.ingredient":
+            oid = v.get("object_id")
+            # 按今天算：写入时连上的，今天认药状态变了（被撤成候选），这里也改报缺关联
+            still = bool(oid) and oid in drugs and P.usable(oid, drugs[oid]["ident"])[0] == oid
+            linked = v.get("link") == "linked" and still
+            cands = [{"ref": r, "name": drugs.get(r, {}).get("name") or r.split(":")[-1]} for r in (v.get("candidate_refs") or ([oid] if oid else []))]
+            row = {"section": "成分", "label": f"成分 {v['pos']}/{v['of']}" if v.get("of", 1) > 1 else "成分", "text": v["written"],
+                   "en": v.get("en"), "nature": "事实", "valid": _valid(v), "source": s, "link": "已连上" if linked else "缺关联"}
+            if linked:
+                row.update(ref=oid, linked_name=drugs[oid]["name"], basis=v.get("basis"))
+            else:
+                reason = v.get("reason") or "写入时连上的药对象，今天的认药状态变了，待重核"
+                row.update(reason=reason, candidates=cands)
+            rows.append(row)
+    rows.sort(key=lambda r: SECTION_ORDER.index(r["section"]))
+    brands = {P.objects.normalize_name(r["text"]) for r in rows if r["section"] == "名字" and r["label"].startswith("商品名")}
+    clues = [{"text": f"库里有一个药对象叫“{b['name']}”，名字是本产品的商品名写法：按设计应归到本产品的别名，不当成分", "ref": b["object_id"],
+              "nature": "线索", "note": CLUE} for b in src.brand_objects(ref, brands)]
+    ing = [r for r in rows if r["section"] == "成分"]
+    missing = [r for r in ing if r["link"] == "缺关联"]
+    total = {"清单行数": len(rows), "成分": len(ing), "已连上的成分（不重复的药对象）": len({r["ref"] for r in ing if r.get("ref")}),
+             "缺关联的成分": len(missing), "上市许可持有人": len({r["text"] for r in rows if r["section"] == "上市许可持有人"}),
+             "生产企业": len({r["text"] for r in rows if r["section"] == "生产企业"})}
+    status = _status("unresolved", f"{len(missing)} 个成分还没认准，照原件列出、标“缺关联”，没有硬连") if missing else _status("ok")
+    statement = ("按今天算（业务日、所知日都是今天）。清单是这个批准文号在国家药品审评中心化学药品目录集原件里逐栏写明的内容；"
+                 "成分只连对上公开底图编号或人核过的药对象，连不上的标“缺关联”；公司还不是正式对象，持有人和生产企业照原件写的名字，"
+                 "标“公司未认准”；国内没有可用的生产场地编号，生产企业只按企业名记，原件没写地址，同名企业几个厂区分不开（标“分不开”，不建场地对象）；"
+                 "原件没写关系的起止日期，写“未知”。说明书、一致性评价、医保和集采等还没有来源，药学七个方向的槽位写“未知”。")
+    return {**out, "rows": rows, "clues": clues, "total": total, "statement": statement, "status": status,
+            "slots": [{"direction": d, "slots": [{"name": s, "value": "未知"} for s in ss]} for d, ss in SLOTS],
+            "product": {"name": obj["name"], "approval_no": obj["id_value"], "country": P.COUNTRY}}
+
+
+# ── 成分.产品列表 ────────────────────────────────────────────────────────
+def ingredient_products(drug_ref: str, business_date: str | None = None, known_date: str | None = None, src=None) -> dict:
+    out = _shell("成分.产品列表", {"成分": drug_ref, "业务日": business_date or _today(), "所知日": known_date or _today()})
+    if _refuse_dates(business_date, known_date):
+        return {**out, "refused": NOT_OPEN, "statement": NOT_OPEN + "：阶段 1 只按今天的归属、今天所知算。"}
+    src = src or DbSource()
+    d = src.drugs([drug_ref]).get(drug_ref)
+    if not d:
+        return {**out, "status": _status("unresolved", "没有这个药对象"), "statement": "没有这个药对象。"}
+    target, basis = P.usable(drug_ref, d["ident"])
+    if target != drug_ref:
+        return {**out, "status": _status("unresolved", "这个药对象还没认准成分（没对上公开底图编号，也没人核过），产品不往它上面连"),
+                "statement": "这个药对象还不能当成分用，所以不列产品；不是“零个产品”。"}
+    rows = []
+    for pref in src.products_of(drug_ref):
+        claims = live_claims(src.claims(pref))
+        mine = [c for c in claims if c["predicate"] == "product.ingredient" and c["value"].get("object_id") == drug_ref]
+        if not mine:
+            continue
+        obj = src.object(pref) or {}
+        smap = src.sources([c["version_id"] for c in claims if c.get("version_id")])
+        pick = lambda pred: [c["value"] for c in claims if c["predicate"] == pred]  # noqa: E731
+        ing = pick("product.ingredient")
+        rows.append({"ref": pref, "name": obj.get("name") or "", "approval_no": obj.get("id_value") or "",
+                     "dosage_form": "、".join(v["text"] for v in pick("product.dosage_form")) or "未知",
+                     "strength": "、".join(v["text"] for v in pick("product.strength")) or "未知",
+                     "holders": [v["name"] for v in pick("product.holder")], "manufacturers": [v["name"] for v in pick("product.manufacturer")],
+                     "combo": len(ing) > 1, "nature": "事实", "basis": mine[0]["value"].get("basis"), "source": _source(mine[0], smap)})
+    rows.sort(key=lambda r: (r["name"], r["approval_no"]))
+    total = {"产品（批准文号）": len({r["ref"] for r in rows}), "剂型": len({r["dosage_form"] for r in rows}),
+             "上市许可持有人": len({h for r in rows for h in r["holders"]}), "生产企业": len({m for r in rows for m in r["manufacturers"]}),
+             "其中复方": sum(1 for r in rows if r["combo"])}
+    status = _status("ok") if CATALOG_FULLY_LOADED else _status("partial", "化学药品目录集还没整批进对象册，这里只有已写入的产品，不能说只有这些")
+    statement = (f"按今天算（业务日、所知日都是今天）。数的是连到这个成分的上市产品（一个批准文号算一个），只算已写入对象册的、"
+                 f"来自国家药品审评中心化学药品目录集的中国批文；复方产品同时算在它的每个成分下。持有人、生产企业按原件写的名字数，公司还没认准，"
+                 f"同一家写法不同会算成两家。{'' if CATALOG_FULLY_LOADED else '目录集还没整批写入，'}国外批文、说明书还没有来源。")
+    return {**out, "rows": rows, "total": total, "statement": statement, "status": status, "basis": basis}
+
+
+# ── 对象页用：一个产品的一页（和对象页同一个外形，多一块 product）──────────────────
+def product_page(ref: str, src=None) -> dict | None:
+    t0 = time.monotonic()
+    prof = product_profile(ref, src=src)
+    if not prof.get("product"):
+        return None
+    rows = prof["rows"]
+    strip = lambda s: {k: v for k, v in (s or {}).items() if k != "version_id"}  # noqa: E731 -- 页面不露版本号
+    page_rows = [{**r, "source": strip(r.get("source"))} for r in rows]
+    names = [r["text"] for r in rows if r["section"] == "名字" and r["text"] != prof["product"]["name"]]
+    linked = [r for r in rows if r.get("link") == "已连上"]
+    unmatched = [{"kind": "成分缺关联", "text": f"成分“{r['text']}”：{r['reason']}" + (f"（候选：{'、'.join(c['name'] for c in r['candidates'])}）" if r.get("candidates") else ""),
+                  "ref": (r.get("candidates") or [{}])[0].get("ref")} for r in rows if r.get("link") == "缺关联"]
+    unmatched += [{"kind": CLUE, "text": c["text"], "ref": c["ref"]} for c in prof["clues"]]
+    day = next((r["text"] for r in rows if r["label"] == "批准日期"), None)
+    src_day = next((r["source"] for r in rows if r["label"] == "批准日期"), None)
+    flags = [{"text": "照原件逐栏建的，没有用模型", "tone": "info"}, {"text": "公司未认准：持有人、生产企业按原件写的名字", "tone": "warn"}]
+    if prof["status"]["code"] != "ok":
+        flags.append({"text": prof["status"]["note"], "tone": "warn"})
+    return {"ref": ref, "kind": P.KIND, "kind_label": "上市产品", "name": prof["product"]["name"],
+            "header": {"aliases": [{"text": n} for n in names], "ids": [{"label": "批准文号", "value": prof["product"]["approval_no"]}],
+                       "flags": flags, "merged": []},
+            "claims": {"own": None, "about": None, "conflicts": []},
+            "timeline": [{"date": day, "kind": "批准", "text": "批准日期（原件写的）", "claim_id": 0, "source": strip(src_day), "ref": None}] if day else [],
+            "links": [{"kind": "drug", "label": "成分（已连上）", "total": len({r["ref"] for r in linked}),
+                       "items": [{"ref": r["ref"], "name": r["linked_name"]} for r in linked]}] if linked else [],
+            "graph": None, "unmatched": unmatched,
+            "product": {**{k: prof[k] for k in ("function", "version", "total", "statement", "status", "slots")}, "rows": page_rows,
+                        "clues": prof["clues"], "approval_no": prof["product"]["approval_no"], "country": prof["product"]["country"]},
+            "took_ms": int((time.monotonic() - t0) * 1000)}
+
+
+def products_block(drug_ref: str, src=None) -> dict | None:
+    """药页上的“上市产品”一块：就是 成分.产品列表 的结果（页面不露版本号）。"""
+    got = ingredient_products(drug_ref, src=src)
+    for r in got["rows"]:
+        r["source"] = {k: v for k, v in r["source"].items() if k != "version_id"}
+    return got

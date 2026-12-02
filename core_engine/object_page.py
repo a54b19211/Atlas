@@ -16,7 +16,7 @@ from datetime import date, datetime
 import httpx
 from sqlalchemy import text
 
-from core_engine import provenance
+from core_engine import product_functions, products, provenance
 
 TIMEOUT = "2s"
 PAGE = 20
@@ -24,8 +24,8 @@ TIMELINE_MAX = 100
 LINKS_PER_KIND = 20
 FABRIC_WAIT = 1.5  # 秒；Fabric 超过这个时间就放弃，条目写"原件暂时读不到"
 
-KIND_LABEL = {"drug": "药", "org": "公司", "trial": "试验", "application": "受理号", "regulatory": "监管事项", "condition": "疾病"}
-KIND_RANK = {"drug": 0, "org": 1, "trial": 2, "application": 3, "regulatory": 4, "condition": 5}
+KIND_LABEL = {"drug": "药", "product": "上市产品", "org": "公司", "trial": "试验", "application": "受理号", "regulatory": "监管事项", "condition": "疾病"}
+KIND_RANK = {"drug": 0, "product": 0.5, "org": 1, "trial": 2, "application": 3, "regulatory": 4, "condition": 5}
 SCHEME_LABEL = {"dev_code": "研发代号", "nct": "登记号", "cde_accept": "受理号"}
 NAME_ORG = "name-org:"  # 公司名汇集页的 ref 前缀
 
@@ -222,7 +222,7 @@ SMALL_REF = ("trial.studies", "app.drug", "reg.drug", "reg.application", "drug.p
 BIG_REF = {"drug": ("trial.test_drugs", '{{"drugs": [{{"object_id": {}}}]}}'), "org": ("trial.sponsor", '{{"object_id": {}}}')}
 EXACT_BY = {("trial", "nct"): "登记号完全相同", ("application", "cde_accept"): "受理号完全相同",
             ("drug", "dev_code"): "研发代号完全相同（不计横杠、空格、大小写）", ("drug", "name"): "药名完全相同",
-            ("org", "registry_name"): "公司名完全相同"}
+            ("org", "registry_name"): "公司名完全相同", ("product", "approval_cn"): "批准文号完全相同（上市产品）"}
 SCOPE = "按今天的对象册算（业务日、所知日都按今天）；股票代码只认上市公司名单里登记的公司；说法条数含名下的和受理号、监管名单、试验里说到它的"
 FACT, CLUE = "事实", "线索"
 _CJK = re.compile(r"[一-鿿]")
@@ -246,6 +246,9 @@ def _exact_keys(q: str) -> list[str]:
     if re.fullmatch(r"[A-Z0-9]{3,20}", comp) and re.search(r"[A-Z]", comp) and re.search(r"\d", comp):
         keys.append(f"drug:dev_code:{comp}")  # D3S-001、d3s 001、D3S001 都登记在研发代号 D3S001 下
     keys += [f"drug:name:{objects.normalize_name(q)}", f"org:registry_name:{objects.normalize_name(q, org=True)}"]
+    nos = products.approval_numbers(q)
+    if len(nos) == 1:  # 上市产品（T1-06）：批准文号整串（全角转半角、去空格）等值
+        keys.append(products.product_id(nos[0]))
     return list(dict.fromkeys(keys))
 
 
@@ -338,7 +341,7 @@ def _fuzzy(conn, q: str, via: str | None = None) -> list[dict]:
             by = SCHEME_LABEL[r["id_scheme"]] + "里有这几个字"
         cand.append({"ref": r["object_id"], "kind": r["kind"], "name": r["name"] or r["id_value"], "matched_by": by + tail, "nature": CLUE})
     for r in conn.execute(text(
-            "SELECT subject_id, value FROM atlas_claims WHERE predicate IN ('drug.alias','org.alias') AND value::text ILIKE :p LIMIT 10"), {"p": pat}):
+            "SELECT subject_id, value FROM atlas_claims WHERE predicate IN ('drug.alias','org.alias','product.alias') AND value::text ILIKE :p LIMIT 10"), {"p": pat}):
         cand.append({"ref": r[0], "kind": kind_of(r[0]), "name": None, "matched_by": "别名" + tail, "nature": CLUE})
     if _CJK.search(q):
         for r in conn.execute(text(
@@ -578,6 +581,8 @@ def page(ref: str, block: str | None = None, group: str | None = None, cursor: i
     claims 分两块：own（记在它名下的）、about（别处说到它的），各有自己的数、分类和翻页。
     block 指定时只回这一块（翻页、换类用），其余部分不重算。"""
     t0 = time.monotonic()
+    if kind_of(ref) == products.KIND:  # 上市产品（T1-06）：整页由《09》的 产品.档案 出
+        return product_functions.product_page(ref, src=product_functions.DbSource(engine, sources))
     limit = max(1, min(limit, 100))
     by_name = ref.startswith(NAME_ORG)
     with _begin(engine) as conn:
@@ -602,6 +607,11 @@ def page(ref: str, block: str | None = None, group: str | None = None, cursor: i
             links = _links(conn, obj, ref, where, params, by_name)
             out.update(header=_header(conn, obj, by_name), timeline=_timeline(conn, ref, where, params, by_name, sources), links=links,
                        graph=None if by_name else _graph(conn, ref), unmatched=_unmatched(conn, obj, ref, by_name, links))
+    if block is None and obj["kind"] == "drug":  # 药页的“上市产品”一块：成分.产品列表（T1-06）
+        try:
+            out["products"] = product_functions.products_block(ref, src=product_functions.DbSource(engine, sources))
+        except Exception:  # noqa: BLE001 -- 读不到这一块，页面照开
+            out["products"] = None
     out["provenance"] = page_provenance(out)
     out["took_ms"] = int((time.monotonic() - t0) * 1000)
     return out
