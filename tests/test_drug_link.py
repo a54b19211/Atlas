@@ -133,11 +133,15 @@ def test_reject_and_opinion_choices_write_nothing(world):
     base = n()
     S.reject(sid, decided_by="u9teach", reason="候选不对", engine=world)
     assert n() == base and latest(world, REP)["value"]["status"] == "human"
-    for who, oid, ch in (("u222bbb", REP, "none_of_these"), ("u333ccc", FOL, "not_drug"), ("u444ddd", FOL, "unsure")):  # 一条最多分给两个人
+    for who, oid, ch in (("u222bbb", REP, "none_of_these"), ("u444ddd", FOL, "unsure")):  # 一条最多分给两个人
         sid = submit(world, who=who, oid=oid, choice=ch)["id"]
         out = S.approve(sid, decided_by="u9teach", engine=world)
         assert out["status"] == "approved" and out["judgment_id"] is None
     assert n() == base
+    # M69 第二段 Q3：选“这不是药名”的，老师通过后写成不是药名（drug.name_check），认药那条不动
+    out = S.approve(submit(world, who="u333ccc", oid=FOL, choice="not_drug")["id"], decided_by="u9teach", engine=world)
+    assert out["judgment_id"] and latest(world, FOL, "drug.name_check")["value"]["verdict"] == "not_drug_name"
+    assert latest(world, FOL)["value"]["status"] == "human"
 
 
 def test_representative_is_the_smallest_object_id():
@@ -157,5 +161,6 @@ def test_router_model_accepts_drug_link_payload_and_refuses_extra_keys():
     with pytest.raises(ValidationError):
         MODELS["drug_link"].model_validate({"drug": REP, "note": "x", "payload": 1})
     SubmitIn(kind="drug_link", payload={}, submitter="u111aaa", group_id="g1", note="x", choice="none_of_these")
+    SubmitIn(kind="not_drug_name", payload={}, submitter="u111aaa", group_id="g1", note="x", choice="is_drug")  # M69 第二段 R7
     with pytest.raises(ValidationError):
-        SubmitIn(kind="not_drug_name", payload={}, submitter="u111aaa", group_id="g1", note="x")
+        SubmitIn(kind="no_such_kind", payload={}, submitter="u111aaa", group_id="g1", note="x")

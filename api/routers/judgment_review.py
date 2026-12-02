@@ -22,6 +22,17 @@ class DrugLinkIn(BaseModel):
 
 MODELS["drug_link"] = DrugLinkIn
 
+
+class NotDrugIn(BaseModel):
+    """是不是药名（M69 第二段 R7）：只带对象；答案在 choice（is_drug / not_drug / unsure / insufficient），不是药名的小类在 reason_code。"""
+    model_config = ConfigDict(extra="forbid")
+    drug: str = Field(min_length=3, max_length=300)
+    expect_claim_id: int | None = None
+    note: str = Field(min_length=1, max_length=500)
+    verdict: str | None = None  # 占位，同上
+
+MODELS["not_drug_name"] = NotDrugIn
+
 subs = APIRouter(prefix="/api/judgments/submissions", tags=["submissions"])
 labels = APIRouter(prefix="/api/labels", tags=["labels"])
 evidence = APIRouter(prefix="/api/judgments", tags=["evidence"])
@@ -30,7 +41,7 @@ assign = APIRouter(prefix="/api/assignments", tags=["assignments"])
 
 class SubmitIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: str = Field(pattern="^(country|same_drug|same_company|drug_link)$")
+    kind: str = Field(pattern="^(country|same_drug|same_company|drug_link|not_drug_name)$")
     payload: dict
     object_id: str | None = Field(None, max_length=300)
     other_id: str | None = Field(None, max_length=300)
@@ -38,7 +49,7 @@ class SubmitIn(BaseModel):
     group_id: str = Field(pattern=ACCOUNT)
     note: str = Field(min_length=1, max_length=500)
     expect_claim_id: int | None = None
-    choice: str | None = Field(None, pattern="^(unsure|not_drug|none_of_these|insufficient)$")  # 空＝是/不是；这两个只记意见，不写说法
+    choice: str | None = Field(None, pattern="^(unsure|not_drug|none_of_these|insufficient|is_drug)$")  # 空＝是/不是；is_drug 只给"是不是药名"
     reason_code: str | None = Field(None, max_length=40)
     seconds: int | None = Field(None, ge=0, le=86400)
     source_opened: list[str] = Field(default_factory=list, max_length=30)  # 点开过的出处网址
@@ -174,6 +185,12 @@ def initial_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_
 @evidence.get("/reasons")
 def reasons():
     return S.reasons()
+
+
+@evidence.get("/teacher-batch")
+def teacher_batch():
+    """只给老师判的 36 条（M69 第二段 Q1）：名单、每条的状态（对、错、拿不准、等老师过、没判），36 条都对才可以整类转自动连。内网读口。"""
+    return _run(S.teacher_batch_status)
 
 
 @labels.get("/{item_id}/evidence")

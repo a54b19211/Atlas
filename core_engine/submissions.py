@@ -18,9 +18,11 @@ from core_engine import evidence_panels as EP
 from core_engine import judgments
 
 SQL_TIMEOUT = "30s"
-KINDS = ("country", "same_drug", "same_company", "drug_link")
-DRUG_LINK_CHOICES = (None, "unsure", "not_drug", "none_of_these", "insufficient")  # 认药：认到某个候选（空）、拿不准、这不是药名、都不是；后三种只记意见，不写说法
-KIND_FN = {"drug_link": "link_drug"}  # 学生提交的种类名到判断函数表里的名字
+KINDS = ("country", "same_drug", "same_company", "drug_link", "not_drug_name")
+DRUG_LINK_CHOICES = (None, "unsure", "not_drug", "none_of_these", "insufficient")  # 认药：认到某个候选（空）、拿不准、这不是药名、都不是、依据不够
+NAME_CHOICES = ("is_drug", "not_drug", "unsure", "insufficient")  # 是不是药名（M69 第二段 R7）：一定带 choice；前两种老师通过写 drug.name_check
+NAME_VERDICT = {"is_drug": "drug_name", "not_drug": "not_drug_name"}
+KIND_FN = {"drug_link": "link_drug", "not_drug_name": "name_check"}  # 学生提交的种类名到判断函数表里的名字
 KNOWN_CSV = Path("/data/dumps-zk/zk_legacy-entity_merge_log-人工-M68第一批标准答案-20261202.csv")
 REASONS_JSON = Path(__file__).resolve().parents[1] / "config" / "review_reasons.json"
 ANSWERS = ("same", "different", "unsure", "not_drug")
@@ -59,7 +61,7 @@ def _timeout(conn):
 def _pair(kind: str, payload: dict) -> tuple[str, str | None]:
     if kind == "country":
         return payload["org_id"], None
-    if kind == "drug_link":
+    if kind in ("drug_link", "not_drug_name"):
         return payload["drug"], None
     if kind == "same_drug":
         return payload["drug_a"], payload["drug_b"]
@@ -125,6 +127,9 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
     if kind == "drug_link":
         if choice not in DRUG_LINK_CHOICES:
             raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
+    elif kind == "not_drug_name":
+        if choice not in NAME_CHOICES:
+            raise ReviewError(400, "bad_choice", "是不是药名要选：是药名、不是药名、拿不准或依据不够")
     elif choice not in (None, "unsure", "not_drug", "insufficient") or (choice == "not_drug" and kind != "same_drug"):
         raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
     if kind == "drug_link":
@@ -134,6 +139,15 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
             cfg = reasons()
             if reason_code not in {r["code"] for r in cfg["same_reasons"]}:
                 raise ReviewError(422, "reason_required", "认到某一个候选要从理由里选一条")
+            if reason_code == "other" and len((note or "").strip()) < cfg.get("other_note_min", 6):
+                raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
+        else:
+            reason_code = None
+    elif kind == "not_drug_name":  # 选"不是药名"要说是哪一类（剂量频次、组别……），其他选项不带理由
+        if choice == "not_drug":
+            cfg = reasons()
+            if reason_code not in {r["code"] for r in cfg.get("not_drug_reasons", [])}:
+                raise ReviewError(422, "reason_required", "选“不是药名”要说是哪一类")
             if reason_code == "other" and len((note or "").strip()) < cfg.get("other_note_min", 6):
                 raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
         else:
@@ -175,10 +189,13 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
             sides = ev.sides_for(conn, obj, oth)
             if not ev.all_visible(sides):
                 raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
-        if kind != "drug_link" and reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
+            if kind == "not_drug_name" and expect_claim_id is None and choice in NAME_VERDICT:  # 通过时这个写法被别人判过就挡下
+                expect_claim_id = conn.execute(text("SELECT max(claim_id) FROM atlas_claims WHERE subject_id = :o AND predicate = 'drug.name_check'"), {"o": obj}).scalar()
+        if kind not in ("drug_link", "not_drug_name") and reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
             raise ReviewError(422, "reason_mismatch", "这两个写法去掉大小写、空格、连字符后并不相同，不能选“只差大小写、空格、连字符”")
         pick = EP.program_pick(conn, kind, obj, oth)  # 初判由后端算，不信前端；人选完才显示，不一致必须写说明
-        dif = EP.differs(kind, pick, payload.get("country") if choice is None else None)
+        answer = None if choice is not None else payload.get("country") if kind == "country" else payload.get("verdict") if kind == "same_drug" else None
+        dif = EP.differs(kind, pick, answer)  # 国别比判的国家，同药比 verdict（same 算一致）
         if dif and len((disagree_note or "").strip()) < reasons().get("other_note_min", 6):
             raise ReviewError(422, "disagree_required", "和程序初判不一致，必须写一句说明（会标给老师）")
         if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='judgment' AND item_key=:k AND assignee=:a"),
@@ -236,14 +253,26 @@ def approve(sid: int, *, decided_by: str, engine=None) -> dict:
         with _engine(engine).begin() as conn:
             _timeout(conn)
             s = _locked(conn, sid)
-            if s["choice"]:  # 拿不准 / 这不是药名：老师看过即可，不写任何说法
+            if s["submitter"] == decided_by:  # M69 第二段 Q7：老师也能提交（只给老师判的那 36 条），自己提交的要另一位老师通过
+                raise ReviewError(409, "self_approve", "自己提交的不能自己通过，请另一位老师通过")
+            drug = (s["payload"] or {}).get("drug")
+            if s["kind"] == "not_drug_name" and s["choice"] in NAME_VERDICT:  # R7：是药名 / 不是药名，写 drug.name_check
+                fn = judgments.JUDGMENT_KINDS[judgments.KIND_NAME_CHECK]
+                kw = {"drug": drug, "verdict": NAME_VERDICT[s["choice"]], "note": s["note"], "by": decided_by}
+                if s["expect_claim_id"] is not None:
+                    kw["expect_claim_id"] = s["expect_claim_id"]
+            elif s["kind"] == "drug_link" and s["choice"] == "not_drug":  # Q3：认药条里判"这不是药名"，通过后同样写成不是药名
+                fn = judgments.JUDGMENT_KINDS[judgments.KIND_NAME_CHECK]  # expect_claim_id 记的是认药那条，这里不用
+                kw = {"drug": drug, "verdict": "not_drug_name", "note": s["note"], "by": decided_by}
+            elif s["choice"]:  # 拿不准 / 都不是 / 依据不够：老师看过即可，不写任何说法
                 conn.execute(text("UPDATE judgment_submissions SET status='approved', decided_by=:d, decided_at=NOW() WHERE id=:i"),
                              {"d": decided_by, "i": sid})
                 return {"ok": True, "id": sid, "status": "approved", "judgment_id": None, "affected": None}
-            fn = judgments.JUDGMENT_KINDS[KIND_FN.get(s["kind"], s["kind"])]
-            kw = {**s["payload"], "by": decided_by}
-            if s["expect_claim_id"] is not None:
-                kw["expect_claim_id"] = s["expect_claim_id"]
+            else:
+                fn = judgments.JUDGMENT_KINDS[KIND_FN.get(s["kind"], s["kind"])]
+                kw = {**s["payload"], "by": decided_by}
+                if s["expect_claim_id"] is not None:
+                    kw["expect_claim_id"] = s["expect_claim_id"]
             token = co.JUDGMENT_EXTRA.set({"submitted_by": s["submitter"], "submission_id": sid,
                                            "submitted_at": s["submitted_at"].isoformat() if s.get("submitted_at") else None})
             try:
@@ -255,7 +284,44 @@ def approve(sid: int, *, decided_by: str, engine=None) -> dict:
     except (judgments.JudgmentError, co.CompanyError) as exc:
         raise ReviewError(409 if exc.code in CONFLICT_CODES else 400, exc.code, exc.message) from None
     return {"ok": True, "id": sid, "status": "approved", "judgment_id": out["judgment_id"], "affected": out.get("affected"),
-            **({"followed": out.get("followed", 0)} if s["kind"] == "drug_link" else {})}  # 认药：同写法另外几个跟着连了
+            **({"followed": out.get("followed", 0)} if s["kind"] in ("drug_link", "not_drug_name") else {})}  # 同写法另外几个跟着连 / 跟着判了
+
+
+def teacher_batch_status(engine=None) -> dict:
+    """只给老师判的 36 条（M69 第二段 Q1）现在怎样：每条有没有通过的认药、认到的是不是程序原来自动连的那个（expect_anchor）。
+    36 条都对 → all_correct（可以整类 promote-eligible）；有一条不对 → any_wrong（整类留候选）。只读。"""
+    batch = judgments.teacher_batch()
+    items = batch.get("items", [])
+    ids = [x["object_id"] for x in items]
+    with _engine(engine).connect() as conn:
+        _timeout(conn)
+        subs = {}
+        for r in conn.execute(text(f"SELECT {SUB_COLS} FROM judgment_submissions WHERE object_id = ANY(:o) AND kind IN ('drug_link', 'not_drug_name') "
+                                   "ORDER BY id"), {"o": ids}).mappings():
+            subs.setdefault(r["object_id"], []).append(dict(r))
+        live = {}  # 对象上还有效（没撤销）的认药判断和它的锚点
+        for cid, v in conn.execute(text(
+                "SELECT c.claim_id, c.value FROM atlas_claims c WHERE c.predicate = 'human.judgment' AND c.subject_id = ANY(:o) "
+                "AND c.value->>'kind' = 'link_drug' AND c.value->>'action' = 'confirm' AND NOT EXISTS (SELECT 1 FROM atlas_claims r "
+                "WHERE r.predicate = 'human.judgment' AND r.value->>'revokes' = c.claim_id::text) ORDER BY c.claim_id"), {"o": ids}):
+            live[v["object"]] = {"judgment_id": cid, "anchor": (v.get("target") or {}).get("anchor")}
+    out = []
+    for x in items:
+        mine = subs.get(x["object_id"], [])
+        approved = [s for s in mine if s["status"] == "approved"]
+        j = live.get(x["object_id"])
+        if j:
+            state = "correct" if j["anchor"] == x["expect_anchor"] else "wrong"
+        elif any(s["choice"] in ("none_of_these", "not_drug") for s in approved):
+            state = "wrong"  # 老师认为都不是 / 不是药名：程序原来连的不对
+        elif approved:
+            state = "unsure"  # 拿不准、依据不够：不算对
+        else:
+            state = "pending" if any(s["status"] == "pending_teacher" for s in mine) else "open"
+        out.append({**x, "state": state, "judgment": j, "submissions": [{k: s[k] for k in ("id", "status", "submitter", "decided_by", "choice")} for s in mine]})
+    n = {k: sum(1 for r in out if r["state"] == k) for k in ("correct", "wrong", "unsure", "pending", "open")}
+    return {"subclass": batch.get("subclass"), "total": len(out), **n, "all_correct": bool(out) and n["correct"] == len(out),
+            "any_wrong": n["wrong"] > 0, "items": out}
 
 
 def reject(sid: int, *, decided_by: str, reason: str, engine=None) -> dict:

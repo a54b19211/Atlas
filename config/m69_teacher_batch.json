@@ -1,0 +1,225 @@
+{
+ "note": "M69 第二段 Q1（产品 12-02）：小类 dev_code/corroborated（研发代号有别名旁证，4,741 个对象；AI 抽检 200 错 1、拿不准 6，账 /data/atlas-audit/spot_check.jsonl 第 33 行）。取抽检表 /data/tmp/spot3-20261202-判定.csv 里那 6 条拿不准，加从这一类（不含已抽的 200 条、现在能发的）按种子 20261202 随机抽的 30 条，共 36 条，只分给老师判。expect_anchor 是程序原来自动连的目标：老师通过的认药等于它算对。36 条都对，整类用 promote-eligible 转自动连；有错整类留候选。名单 12-02 只读取数后固定，不再重抽。",
+ "subclass": "dev_code/corroborated",
+ "members": 4741,
+ "seed": 20261202,
+ "picked_at": "2026-12-02",
+ "items": [
+  {
+   "object_id": "drug:dev_code:B1962",
+   "name": "B1962",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C198689"
+  },
+  {
+   "object_id": "drug:dev_code:BMS986460",
+   "name": "BMS-986460",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C202988"
+  },
+  {
+   "object_id": "drug:dev_code:CMAB819",
+   "name": "CMAB819",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C68814"
+  },
+  {
+   "object_id": "drug:dev_code:GW003",
+   "name": "GW003",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C81936"
+  },
+  {
+   "object_id": "drug:dev_code:SIBP04",
+   "name": "SIBP-04",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C2039"
+  },
+  {
+   "object_id": "drug:dev_code:TQB2440",
+   "name": "TQB2440",
+   "why": "spot_check_unsure",
+   "expect_anchor": "ncit:C38692"
+  },
+  {
+   "object_id": "drug:dev_code:LVGN6051",
+   "name": "LVGN6051",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL5314677"
+  },
+  {
+   "object_id": "drug:dev_code:LY377604",
+   "name": "LY377604",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL2012520"
+  },
+  {
+   "object_id": "drug:dev_code:NRL001",
+   "name": "NRL001",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL524"
+  },
+  {
+   "object_id": "drug:dev_code:EFT508",
+   "name": "eFT508",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4073443"
+  },
+  {
+   "object_id": "drug:dev_code:BH009",
+   "name": "BH009",
+   "why": "random",
+   "expect_anchor": "ncit:C207273"
+  },
+  {
+   "object_id": "drug:dev_code:ABP959",
+   "name": "ABP 959",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL1201828"
+  },
+  {
+   "object_id": "drug:dev_code:ALNTTR02",
+   "name": "ALN-TTR02",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL3989987"
+  },
+  {
+   "object_id": "drug:dev_code:INCB161734",
+   "name": "INCB161734",
+   "why": "random",
+   "expect_anchor": "ncit:C206252"
+  },
+  {
+   "object_id": "drug:dev_code:KY100001",
+   "name": "KY100001",
+   "why": "random",
+   "expect_anchor": "ncit:C180834"
+  },
+  {
+   "object_id": "drug:dev_code:IOV4001",
+   "name": "IOV-4001",
+   "why": "random",
+   "expect_anchor": "ncit:C187652"
+  },
+  {
+   "object_id": "drug:dev_code:TG1701",
+   "name": "TG-1701",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4650338"
+  },
+  {
+   "object_id": "drug:dev_code:AVTX002",
+   "name": "AVTX-002",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4802198"
+  },
+  {
+   "object_id": "drug:dev_code:AOP200704",
+   "name": "AOP200704",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL1742466"
+  },
+  {
+   "object_id": "drug:dev_code:TLC590",
+   "name": "TLC590",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL1077896"
+  },
+  {
+   "object_id": "drug:dev_code:AMG853",
+   "name": "AMG 853",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL1951575"
+  },
+  {
+   "object_id": "drug:dev_code:CAD9303",
+   "name": "CAD-9303",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4650459"
+  },
+  {
+   "object_id": "drug:dev_code:SAR441344",
+   "name": "SAR441344",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL5095122"
+  },
+  {
+   "object_id": "drug:dev_code:BMS754807",
+   "name": "BMS-754807",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL575448"
+  },
+  {
+   "object_id": "drug:dev_code:CP4055",
+   "name": "CP-4055",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL2105665"
+  },
+  {
+   "object_id": "drug:dev_code:XZP3621",
+   "name": "XZP-3621",
+   "why": "random",
+   "expect_anchor": "ncit:C184737"
+  },
+  {
+   "object_id": "drug:dev_code:LAT010",
+   "name": "LAT010",
+   "why": "random",
+   "expect_anchor": "ncit:C209754"
+  },
+  {
+   "object_id": "drug:dev_code:SB683699",
+   "name": "SB683699",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL2104967"
+  },
+  {
+   "object_id": "drug:dev_code:BGC477",
+   "name": "BG-C477",
+   "why": "random",
+   "expect_anchor": "ncit:C213151"
+  },
+  {
+   "object_id": "drug:dev_code:BBI608",
+   "name": "BBI-608",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL64130"
+  },
+  {
+   "object_id": "drug:dev_code:VVD133214",
+   "name": "VVD-133214",
+   "why": "random",
+   "expect_anchor": "ncit:C204483"
+  },
+  {
+   "object_id": "drug:dev_code:AMG330",
+   "name": "AMG 330",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4594521"
+  },
+  {
+   "object_id": "drug:dev_code:CX2051",
+   "name": "CX-2051",
+   "why": "random",
+   "expect_anchor": "ncit:C206677"
+  },
+  {
+   "object_id": "drug:dev_code:HLX06",
+   "name": "HLX06",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL4594548"
+  },
+  {
+   "object_id": "drug:dev_code:AS1409",
+   "name": "AS1409",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL2109413"
+  },
+  {
+   "object_id": "drug:dev_code:ARRY371797",
+   "name": "ARRY-371797",
+   "why": "random",
+   "expect_anchor": "skeleton:CHEMBL1088750"
+  }
+ ]
+}

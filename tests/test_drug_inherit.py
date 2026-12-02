@@ -73,8 +73,8 @@ def test_a_revoked_confirmation_is_not_inherited_and_revert_restores_the_inherit
     run(world, NEW)
     assert latest(world, NEW)["value"]["step"] == "review_inherit"
     rv = judgments.do_revoke(engine=world, judgment_id=jid, note="连错了", by="u9teach")
+    assert rv["effects"]["inherited_reverted"] == 1  # 撤销时 judgments.revoke 已调 revert_inherited（核心组接上）
     with world.begin() as c:
-        assert di.revert_inherited(c, jid, rv["judgment_id"]) == [NEW]
         assert di.revert_inherited(c, jid, rv["judgment_id"]) == []  # 已回去，不重复
     now = latest(world, NEW)
     assert now["method"] == "registry" and now["value"]["step"] == "new" and now["value"]["restored_by"] == rv["judgment_id"]

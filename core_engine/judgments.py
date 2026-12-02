@@ -11,6 +11,7 @@ import json
 import re
 from collections import Counter
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import text
 
@@ -19,6 +20,9 @@ from core_engine import companies as co  # M66：公司对象、同一家/不是
 
 SQL_TIMEOUT = "30s"
 KIND_COUNTRY, KIND_SAME_DRUG, KIND_SAME_COMPANY, KIND_LINK_DRUG = "country", "same_drug", co.KIND_SAME_COMPANY, "link_drug"
+KIND_NAME_CHECK = "name_check"  # M69 第二段 R7：是不是药名（写 drug.name_check）
+NAME_VERDICTS = ("drug_name", "not_drug_name")
+TEACHER_BATCH_FILE = Path(__file__).resolve().parents[1] / "config" / "m69_teacher_batch.json"  # 只给老师判的 36 条（M69 第二段 Q1）
 PENDING_KINDS = ("country", "same_drug", "not_drug_name", "same_company", "drug_link")
 PENDING_STATUS = "待人核"
 COUNTRY_ZH = {"CN": "中国", "HK": "中国香港", "MO": "中国澳门", "TW": "中国台湾", "US": "美国", "unknown": "国别不明", "JP": "日本", "KR": "韩国", "GB": "英国", "DE": "德国"}
@@ -324,6 +328,60 @@ def judge_link_drug(conn, *, drug: str, anchor: str, note: str, by: str, expect_
             "affected": {"trials_n": len(trials), "scope": "drug", "object_id": drug, "trials": trials[:500]}}
 
 
+# ── 是不是药名（M69 第二段 R7）：人判"是药名 / 不是药名"，写 drug.name_check ─────────────
+def _name_followers(conn, drug: str, verdict: str) -> list[dict]:
+    """同一个写法（spelling_key 相同）、最新一条 drug.name_check 还不是人判、也不已经是这个结论的其他药对象：跟着判。"""
+    name = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id=:o"), {"o": drug}).scalar()
+    key = spelling_key(name)
+    if len(key) < 3:
+        return []
+    rows = conn.execute(text(
+        "SELECT o.object_id, n.value, n.method FROM atlas_objects o LEFT JOIN LATERAL (SELECT value, method FROM atlas_claims c WHERE c.subject_id = o.object_id "
+        "AND c.predicate = 'drug.name_check' ORDER BY c.claim_id DESC LIMIT 1) n ON TRUE WHERE o.kind = 'drug' AND o.object_id <> :d "
+        "AND regexp_replace(lower(o.name), '[^a-z0-9]', '', 'g') = :k LIMIT 2000"), {"d": drug, "k": key}).mappings().all()
+    return [{"object_id": r["object_id"], "value": r["value"], "method": r["method"]} for r in rows
+            if r["method"] != "reviewed" and (r["value"] or {}).get("verdict") != verdict]
+
+
+def judge_name_check(conn, *, drug: str, verdict: str, note: str, by: str, expect_claim_id: int | None = None, follow: bool = True, **_) -> dict:
+    """verdict：drug_name（是药名）/ not_drug_name（不是药名）。写 drug.name_check（来路 reviewed，by=human，带 judgment_id），同写法的跟着判；
+    留痕 human.judgment(kind=name_check)，restore 里是每个对象被盖掉的那条，撤销时原样再追加。不是药名的不再算进药数（inventory 读最新一条）；
+    是药名的离开"拿不准"清单，认药状态还是 new 的进认药清单（pending）。"""
+    note = _need_note(note, by)
+    if verdict not in NAME_VERDICTS:
+        raise JudgmentError("bad_verdict", "verdict 只能是 drug_name 或 not_drug_name")
+    _object(conn, drug, "drug")
+    prev = _latest(conn, drug, "drug.name_check")
+    if expect_claim_id is not None and (prev["claim_id"] if prev else None) != expect_claim_id:
+        raise JudgmentError("changed", "这个写法刚被别人判过，请刷新再看")
+    if prev and prev["method"] == "reviewed" and (prev["value"] or {}).get("by") == "human":
+        raise JudgmentError("already", "这个写法是不是药名已经有人判过了；要改先撤销")
+    followers = _name_followers(conn, drug, verdict) if follow else []
+    subjects = [drug] + [f["object_id"] for f in followers]
+    restore = [{"subject": drug, "predicate": "drug.name_check", "value": (prev or {}).get("value"), "method": (prev or {}).get("method") or "registry"}]
+    restore += [{"subject": f["object_id"], "predicate": "drug.name_check", "value": f["value"], "method": f["method"] or "registry"} for f in followers]
+    dt = drug_trials(conn, subjects)
+    trials = sorted({n for s in subjects for n in dt.get(s, [])})
+    jv = {"kind": KIND_NAME_CHECK, "action": "confirm", "by": by, "at": _now(), "note": note, "object": drug, "other": None,
+          "target": {"verdict": verdict, "followed": subjects[1:]}, "restore": restore,
+          "effects": {"trials": len(trials), "followed": len(followers), "not_drug": verdict == "not_drug_name"}}
+    jid = _insert(conn, drug, "human.judgment", jv, note)
+    for s in subjects:
+        _insert(conn, s, "drug.name_check", {"verdict": verdict, "by": "human", "reviewer": by, "at": jv["at"], "judgment_id": jid,
+                                             "reason": f"人工判断（{by}）：{note}" + ("" if s == drug else "（同写法跟着判）")}, note)
+    return {"judgment_id": jid, "followed": len(followers), "verdict": verdict,
+            "affected": {"trials_n": len(trials), "scope": "drug", "object_id": drug, "trials": trials[:500]}}
+
+
+# ── 只给老师判的 36 条（M69 第二段 Q1）─────────────────────────────────
+def teacher_batch(path: Path | None = None) -> dict:
+    """{subclass, items:[{object_id, name, why, expect_anchor}]}；文件没有就是空。名单 12-02 只读取数后固定在 config 里。"""
+    p = Path(path or TEACHER_BATCH_FILE)
+    if not p.exists():
+        return {"subclass": None, "items": []}
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
 # ── 撤销 ──────────────────────────────────────────────────────────────
 def _effect_is_latest(conn, j: dict, jid: int) -> bool:
     """这条判断的效力说法现在还是各自谓词上最新一条（没被后来的判断盖掉），才许撤。"""
@@ -334,6 +392,8 @@ def _effect_is_latest(conn, j: dict, jid: int) -> bool:
         checks.append((j["object"], "org.country"))
     elif j["kind"] == KIND_LINK_DRUG:
         checks.append((j["object"], "drug.identity"))
+    elif j["kind"] == KIND_NAME_CHECK:
+        checks.append((j["object"], "drug.name_check"))
     else:
         if j["action"] == "confirm":
             checks.append((j["object"], "drug.identity"))
@@ -385,8 +445,15 @@ def revoke(conn, *, judgment_id: int, note: str, by: str, **_) -> dict:
             v = r["value"] or _blank(r["predicate"], r["subject"], j)
             _insert(conn, r["subject"], r["predicate"], {**v, "restored_by": rid}, note, method=r["method"])
             restored.append({"predicate": r["predicate"], "subject": r["subject"]})
-    out = {"judgment_id": rid, "revokes": judgment_id, "restored": restored,
-           "affected": {"scope": "drug" if j["kind"] in (KIND_SAME_DRUG, KIND_LINK_DRUG) else "org", "object_id": j["object"],
+    effects = dict(j.get("effects") or {})
+    if j["kind"] == KIND_LINK_DRUG:  # 通过以后新来的同写法对象自动连上了（step=review_inherit）：一起回到程序自己的结果（M69 第二段 B）
+        from core_engine import drug_identity as di
+
+        back = di.revert_inherited(conn, judgment_id, rid)
+        restored += [{"predicate": "drug.identity", "subject": s, "inherited": True} for s in back]
+        effects["inherited_reverted"] = len(back)
+    out = {"judgment_id": rid, "revokes": judgment_id, "restored": restored, "effects": effects,
+           "affected": {"scope": "drug" if j["kind"] in (KIND_SAME_DRUG, KIND_LINK_DRUG, KIND_NAME_CHECK) else "org", "object_id": j["object"],
                         "trials_n": (j.get("effects") or {}).get("trials", 0), "trials": []}}
     if before_n is not None:
         out.update(drug_count_before=before_n, drug_count_after=drug_count(conn))
@@ -402,6 +469,8 @@ def _blank(predicate: str, subject: str, j: dict) -> dict:
     if predicate == "drug.identity":
         return {"anchor": {"type": "new"}, "status": "human", "step": "review", "reason": "人工判断已撤销，回到待人核",
                 "matched_name": "", "candidates": [], "checks": {"tumor_class": "na", "form": "na"}}
+    if predicate == "drug.name_check":  # 原来没有名字过筛结论：回到"拿不准"，重新进清单
+        return {"verdict": "unsure", "by": "revoked", "reason": "人工判断已撤销，回到拿不准"}
     if predicate == "drug.possibly_same":
         return {"object_id": other[0] if other else None, "status": REVOKED_STATUS}
     return {"object_id": other[0] if other else None, "status": REVOKED_STATUS}
@@ -416,7 +485,7 @@ def _blank(predicate: str, subject: str, j: dict) -> dict:
 
 # 判断种类表：M66 的公司判断（同一家/不是/子公司）在这里加一项，写入、撤销、留痕、清单的外壳不变。
 JUDGMENT_KINDS = {KIND_COUNTRY: judge_country, KIND_SAME_DRUG: judge_same_drug, KIND_SAME_COMPANY: co.judge_same_company,
-                  KIND_LINK_DRUG: judge_link_drug}
+                  KIND_LINK_DRUG: judge_link_drug, KIND_NAME_CHECK: judge_name_check}
 
 
 def apply(kind: str, engine=None, **kw) -> dict:
@@ -442,6 +511,11 @@ def do_revoke(engine=None, **kw) -> dict:
 TIER_LABEL = {0: "撤过头的带剂量真药", 1: "现有卡和命中里的药", 2: "中国申办方三期试验里的药", 3: "监管名单里的药", 4: "其余"}
 CARD_DRUGS_FILE = "/data/atlas-audit/card_drugs.txt"  # 雷达那边现有卡和命中里的药对象编号，一行一个（雷达导出放在这里；没有这个文件，第 1 档是 0）
 DOSE_RATIO_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|ug|µg|ml|iu|%|u)\s*/\s*(?:kg|day|d|ml|m2|h|hr|l|dl|week|wk|dose)(?![a-z])", re.IGNORECASE)
+
+
+# 这个药对象最新一条 drug.name_check 若是人判的，取它的结论（drug_name / not_drug_name），否则空（认药清单的 SQL 里用，i 是认药那一行）
+HUMAN_NAME_CHECK = ("SELECT CASE WHEN n.value->>'by' = 'human' THEN n.value->>'verdict' END FROM atlas_claims n "
+                    "WHERE n.subject_id = i.subject_id AND n.predicate = 'drug.name_check' ORDER BY n.claim_id DESC LIMIT 1")
 
 
 def drug_priority(conn, drug_ids: list[str], dt: dict) -> dict[str, int]:
@@ -470,6 +544,8 @@ def link_groups(links: list[dict], dt: dict, prio: dict) -> list[dict]:
         key = spelling_key(x["name"]) or x["subject_id"]
         over = x.get("step") == "gate" and (x.get("gate_reason") or "").startswith("复方") and bool(DOSE_RATIO_RE.search(x["name"] or ""))
         why = ("检查没过，驳回自动认：" if x["status"] == "rejected_by_check" else "转人工：") + (x["reason"] or "")
+        if x["status"] == "new":  # M69 第二段：人判了"是药名"，程序没认到哪个药
+            why = "人工判断是药名，还没认到哪个药：" + (x["reason"] or "")
         if x["merge_cand"]:
             why = "底图上几个节点可能是同一个药，只出候选：" + (x["reason"] or "")
         if over:
@@ -532,7 +608,9 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             "i.value->>'step' AS step, i.value->'gate'->>'reason' AS gate_reason, i.value->>'subclass' AS subclass, "
             "(i.value ? 'merge_candidate') AS merge_cand FROM (SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims "
             "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i JOIN atlas_objects o ON o.object_id = i.subject_id "
-            "WHERE i.value->>'status' IN ('human', 'rejected_by_check') AND i.method <> 'reviewed' ORDER BY i.subject_id")).mappings()]
+            "WHERE i.method <> 'reviewed' AND (i.value->>'status' IN ('human', 'rejected_by_check') OR (i.value->>'status' = 'new' AND "
+            f"({HUMAN_NAME_CHECK}) = 'drug_name')) AND COALESCE(({HUMAN_NAME_CHECK}), '') <> 'not_drug_name' "
+            "ORDER BY i.subject_id")).mappings()]  # M69 第二段：人判"是药名"、还没认的进认药清单；人判"不是药名"的出清单
         names = {r[0]: r[1] for r in conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:o)"),
                                                   {"o": sorted({x for p in pairs for x in p})})}
         ot = org_trials(conn, [f"org:registry_name:{o['name_norm']}" for o in orgs]) if kind in (None, "country") else {}
@@ -567,18 +645,24 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
         rows += fda
     if kind in (None, "same_drug"):
         for (x, y), v in sorted(pairs.items()):
-            rows.append(row("same_drug", x, names.get(x, x), y, names.get(y, y), (v.get("evidence") or "可能是同一个，待人核"),
-                            sorted(set(dt.get(x, [])) | set(dt.get(y, [])))))
+            r = row("same_drug", x, names.get(x, x), y, names.get(y, y), (v.get("evidence") or "可能是同一个，待人核"),
+                    sorted(set(dt.get(x, [])) | set(dt.get(y, []))))
+            r["program_pick"] = "possibly_same"  # 审核页改版：程序初判（选完才给人看，由雷达管）
+            rows.append(r)
     if kind in (None, "not_drug_name"):
         for u in unsure:
             rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, u["reason"] or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
     link_rows = []
+    batch = teacher_batch()
+    only_teacher = {x["object_id"]: x for x in batch.get("items", [])}
     if kind in (None, "drug_link"):
         for g in groups:
             r = row("drug_link", g["object_id"], g["name"], None, None, g["reason"][:300], g["ncts"])
             r.update({"tier": g["tier"], "tier_label": TIER_LABEL[g["tier"]], "spelling": g["spelling"], "objects_n": g["objects_n"],
                       "follow_n": g["objects_n"] - 1, "follow_text": f"确认后，同写法的另外 {g['objects_n'] - 1} 个药对象跟着连" if g["objects_n"] > 1 else "只有这一个写法",
                       "candidate_name": g["candidate_name"], "over_revoked": g["over_revoked"], "subclass": g["subclass"]})
+            if g["object_id"] in only_teacher:  # M69 第二段 Q1：只分给老师账号（雷达管分给谁）
+                r.update({"teacher_only": True, "teacher_batch": batch.get("subclass")})
             link_rows.append(r)
     if kind in (None, "same_company"):
         rows += companies["rows"]

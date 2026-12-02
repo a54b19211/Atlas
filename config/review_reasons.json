@@ -76,5 +76,35 @@
       "label": "其他（必写说明）",
       "side": "any"
     }
+  ],
+  "not_drug_reasons": [
+    {
+      "code": "dose_freq",
+      "label": "剂量、频次"
+    },
+    {
+      "code": "arm",
+      "label": "组别、方案名"
+    },
+    {
+      "code": "route",
+      "label": "给药方式"
+    },
+    {
+      "code": "drug_class",
+      "label": "一类药的统称"
+    },
+    {
+      "code": "placebo",
+      "label": "安慰剂或对照"
+    },
+    {
+      "code": "non_drug",
+      "label": "器械、手术、行为等，不是药"
+    },
+    {
+      "code": "other",
+      "label": "其他（必写说明）"
+    }
   ]
 }
