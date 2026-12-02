@@ -107,13 +107,16 @@ def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
         secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", unavailable=True, note="暂时取不到，稍后再看"))
     if sp:
         sites, total = _site_countries(conn, sp["name_norm"])
-        secs.append(_sec("sites", "它的试验在哪些国家做", "弱，仅供参考", **({"countries": sites, "trials": total} if sites else {"empty": True})))
+        secs.append(_sec("sites", "它的试验在哪些国家做", "弱，仅供参考",
+                         **({"countries": sites, "trials": total, "note": f"只算登记里写了试验地点的 {total} 个试验"} if sites else {"empty": True})))
         web = sp["reviewed_evidence"]
         if sp["review_kind"] == "web_search" and web:
             secs.append(_sec("web", "程序上网查的出处", "程序上网查的", links=re.findall(r"https?://\S+", web) or [web], note=WEB_NOTE))
         elif sp["review_kind"] == "model":
             secs.append(_sec("web", "程序上网查的出处", "模型判定", empty=True, note="模型判定，没有网址出处"))
-    trials = (sp["known_trials"] if sp else 0) or 0
+    from core_engine.judgments import org_trials  # 和老师通过时算的影响、清单上的试验数是同一个数
+
+    trials = len(org_trials(conn, [org_id]).get(org_id, []))
     secs.append(_sec("after", "判成中国以后", "程序算", trials=trials, cn_site_trials=(sp["cn_site_trials"] if sp else 0) or 0,
                      text=f"它的 {trials} 个试验会算中国申办方；老师通过后才生效，能撤。"))
     return {"kind": "country", "object": {"id": org_id, "name": name}, "question": "这家是不是中国企业？", "rule": RULE_COUNTRY, "sections": secs}
