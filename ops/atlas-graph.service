@@ -11,7 +11,7 @@ EnvironmentFile=%h/.config/atlas/atlas-graph.env
 ExecStartPre=-/usr/bin/docker rm -f atlas-graph
 ExecStart=/usr/bin/docker run --rm --name atlas-graph --user 1000:1000 --memory=4g --memory-swap=4g --cpus 4 \
   -p 127.0.0.1:17687:7687 -v /data/atlas-graph/active:/data -v /data/atlas-graph/logs:/logs \
-  -e NEO4J_AUTH \
+  -e NEO4J_AUTH -e NEO4J_dbms_security_auth__minimum__password__length=6 \
   -e NEO4J_server_memory_heap_initial__size=1g -e NEO4J_server_memory_heap_max__size=2g -e NEO4J_server_memory_pagecache_size=1g \
   -e NEO4J_server_databases_default__to__read__only=true -e NEO4J_dbms_usage__report_enabled=false \
   neo4j:2025.10.1
