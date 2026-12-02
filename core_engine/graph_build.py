@@ -17,6 +17,7 @@ import csv
 import itertools
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -299,8 +300,17 @@ def predicate_exists(conn, pattern: str) -> bool:
 
 
 # ── 导出 ──────────────────────────────────────────────────────────────
-def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
-    """在一个只读事务里把骨架表和说法表导成 CSV。返回 {out, checks, source_mark, not_connected}。"""
+def pick_sample(ids, n: int | None, seed: int = 0) -> set | None:
+    """小批：按种子随机取 n 个（不是前 n 个；同一批编号、同一种子每次取到同样的）。n 为空是整份（返回 None）。"""
+    if not n:
+        return None
+    ids = sorted(ids)
+    return set(random.Random(seed).sample(ids, min(n, len(ids))))
+
+
+def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | None = None, seed: int = 0) -> dict:
+    """在一个只读事务里把骨架表和说法表导成 CSV。返回 {out, checks, source_mark, not_connected}。
+    sample=N：小批，只导按 seed 随机取的 N 个试验和它们的线（测试药、适应症、申办方）；骨架、药点、机构等照整份导。"""
     from sqlalchemy import text
 
     one = lambda sql, **kw: conn.execute(text(sql), kw).scalar()  # noqa: E731
@@ -312,6 +322,9 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
     source_mark = {"max_claim_id": one("SELECT coalesce(max(claim_id), 0) FROM atlas_claims"), "skeleton": label,
                    "objects": dict(conn.execute(text("SELECT kind, count(*) FROM atlas_objects GROUP BY 1")).all()),
                    "census_pull_id": one("SELECT max(pull_id) FROM atlas_census_pulls WHERE ok") if table_exists(conn, "atlas_census_pulls") else None}
+    keep = pick_sample([r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE kind='trial'"))], sample, seed) if sample else None
+    if keep is not None:
+        source_mark["sample"] = {"trials": len(keep), "seed": seed}
 
     # 一、非试验的对象、药的身份说法、机构国家、药的靶点说法（量小，放内存）
     skel_drugs = {r[0] for r in conn.execute(text("SELECT node_id FROM atlas_skel_nodes WHERE version_id=:v AND kind='drug'"), {"v": version_id})}
@@ -485,6 +498,8 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
     trial_stream = stream(conn, "SELECT object_id, id_value, name FROM atlas_objects WHERE kind='trial' ORDER BY object_id COLLATE \"C\"")
     for obj, cl in merge_by_subject(trial_stream, claim_stream):
         oid = obj["object_id"]
+        if keep is not None and oid not in keep:  # 小批：没抽到的试验连同它的线都不导
+            continue
         val = lambda p, default=None: (cl[p]["value"] if p in cl else default)  # noqa: E731
         phases = val("trial.phase") or []
         anc = [a.get("id") for a in val("trial.condition_ancestors") or [] if isinstance(a, dict) and a.get("id")]
@@ -512,11 +527,11 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
     n_obj = {k: v for k, v in source_mark["objects"].items()}
     mapped = sum(1 for oid, k in drug_key.items() if k != oid)
     skel_n = dict(conn.execute(text("SELECT kind, count(*) FROM atlas_skel_nodes WHERE version_id=:v GROUP BY 1"), {"v": version_id}).all())
-    a1 = {"trial": [out.nodes["Trial"], n_obj.get("trial", 0)],
+    a1 = {"trial": [out.nodes["Trial"], n_obj.get("trial", 0) if keep is None else len(keep)],
           "drug": [out.nodes["Drug"], skel_n.get("drug", 0) + a1_outside_drugs(conn, version_id, rules)],
           "gene": [out.nodes["Gene"], skel_n.get("gene", 0)]}
     a1 = {k: {"graph": v[0], "source": v[1], "diff": v[0] - v[1]} for k, v in a1.items()}
-    sk ={r[0]: r[1] for r in conn.execute(text(
+    sk = {r[0]: r[1] for r in conn.execute(text(
         "SELECT edge_kind || CASE WHEN edge_kind='drug_gene' AND is_target THEN '+t' ELSE '' END, count(*) FROM atlas_skel_edges "
         "WHERE version_id=:v AND NOT explore_only GROUP BY 1"), {"v": version_id})}
     rel_check = {}
@@ -605,7 +620,8 @@ def pick_skeleton(conn, ref: str) -> int:
     return vid
 
 
-def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = None, runner=run_import) -> dict:
+def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = None, runner=run_import, sample: int | None = None,
+          seed: int = 0) -> dict:
     from sqlalchemy import text
 
     rules = rules or load_rules()
@@ -621,7 +637,7 @@ def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = 
         with engine.connect() as conn:
             conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))  # 整份图同一时刻的快照
             conn.execute(text("SET LOCAL statement_timeout = '900s'"))
-            exp = export_csv(conn, vid, build_dir / "csv", rules)
+            exp = export_csv(conn, vid, build_dir / "csv", rules, sample=sample, seed=seed)
             conn.rollback()
         out: Out = exp["out"]
         manifest = write_manifest(out, build_dir / "csv")
@@ -652,7 +668,8 @@ def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = 
     return {"ok": imported_ok, "build_id": build_id, "status": status, "skeleton": exp["label"], "nodes": counts["nodes"], "rels": counts["rels"],
             "没建(带不出出处)": {t: dict(v) for t, v in out.skipped.items()}, "按规则不画": dict(out.by_rule),
             "缺日期的事实线": dict(out.date_missing), "未接入": exp["not_connected"], "A1": exp["a1"], "骨架线对账": exp["rel_check"],
-            "药对象并进骨架药": exp["mapped_drugs"], "import": checks["import"], "data_dir": str(build_dir / "data")}
+            "药对象并进骨架药": exp["mapped_drugs"], "import": checks["import"], "data_dir": str(build_dir / "data"),
+            "小批": exp["source_mark"].get("sample")}
 
 
 # ── diff / switch / purge / status ────────────────────────────────────
@@ -678,6 +695,16 @@ def diff(engine, build_id: int) -> dict:
         for k in sorted(set(a) | set(b)):
             out[part][k] = {"active": a.get(k, 0), "new": b.get(k, 0), "diff": b.get(k, 0) - a.get(k, 0)}
     return out
+
+
+def is_sample(row) -> bool:
+    """这份图是不是小批建的（build --sample 记在 source_mark.sample 里）。"""
+    return bool(((row or {}).get("source_mark") or {}).get("sample"))
+
+
+def purgeable(row) -> bool:
+    """能不能删：retired、failed 的；还有没切过（built）的小批，验完就删。"""
+    return row["status"] in ("retired", "failed") or (row["status"] == "built" and is_sample(row))
 
 
 def ctl_service(action: str) -> int:
@@ -712,6 +739,8 @@ def switch(engine, build_id: int, confirm: str, root: Path | None = None, ctl=ct
         old_prev = conn.execute(text("SELECT build_id, data_dir FROM atlas_graph_builds WHERE status='previous'")).first()
     if new["status"] != "built":
         raise RuntimeError(f"只能切换 built 的（这份是 {new['status']}）")
+    if is_sample(new):
+        raise RuntimeError("小批建的图（build --sample）只用来验重建和删掉，不许切成在用")
     new_dir = Path(new["data_dir"])
     ctl("stop")
     point(root / "active", new_dir)
@@ -750,8 +779,8 @@ def purge(engine, build_id: int, root: Path | None = None) -> dict:
     root = (root or data_root()) / "builds"
     with engine.connect() as conn:
         row = _build_row(conn, build_id)
-    if row["status"] not in ("retired", "failed"):
-        raise RuntimeError(f"只能清 retired 或 failed 的（这份是 {row['status']}）")
+    if not purgeable(row):
+        raise RuntimeError(f"只能清 retired 或 failed 的，或者没切过的小批（这份是 {row['status']}）")
     target = root / f"b{build_id}"
     if not re.fullmatch(r"b\d+", target.name) or not target.exists():
         raise RuntimeError("目录不存在或名字不对")
@@ -823,7 +852,10 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -m core_engine.graph_build")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("build").add_argument("--skeleton", required=True, help="骨架版本号（如 3.2）或 version_id")
+    b = sub.add_parser("build")
+    b.add_argument("--skeleton", required=True, help="骨架版本号（如 3.2）或 version_id")
+    b.add_argument("--sample", type=int, default=None, help="小批：按 --seed 随机取 N 个试验（不是前 N 个）连同它们的线；不许切成在用")
+    b.add_argument("--seed", type=int, default=0)
     sub.add_parser("diff").add_argument("build_id", type=int)
     s = sub.add_parser("switch")
     s.add_argument("build_id", type=int)
@@ -839,7 +871,7 @@ def main(argv=None) -> int:
             from db.session import get_engine
 
             engine = get_engine()
-            result = {"build": lambda: build(engine, args.skeleton) if args.command == "build" else None,
+            result = {"build": lambda: build(engine, args.skeleton, sample=args.sample, seed=args.seed) if args.command == "build" else None,
                       "diff": lambda: diff(engine, args.build_id), "switch": lambda: switch(engine, args.build_id, args.confirm),
                       "purge": lambda: purge(engine, args.build_id), "status": lambda: status(engine)}[args.command]()
     except Exception as e:  # 不打印连接串和口令，只报错误类型和说明
