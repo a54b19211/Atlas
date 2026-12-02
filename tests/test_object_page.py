@@ -91,3 +91,23 @@ def test_conditions_fall_back_to_the_registry_wording():
     assert op._claim_row({**row, "quote": ""}, True, {})["text"] == "（登记上没写）"
     got = op._claim_row({**row, "predicate": "trial.site_countries", "value": ["Japan", "China"]}, True, {})
     assert got["parts"] == ["Japan", "China"]
+
+
+
+def test_company_claims_render_without_internal_codes():
+    """T1-05 写的公司说法：写成人话，不露写的人、批次号、内部键、对象编号前缀；目录集角色这类多值说法不当“前后说法不一样”。"""
+    role = {"by": "pm-line2", "key": "生产企业|国药准字H1", "role": "生产企业", "approval_no": "国药准字H1", "product": "尼莫地平片",
+            "product_object_id": "product:approval_cn:国药准字H1", "url": "https://x", "version_id": "abc", "batch": "T1-05-x", "status": "matched",
+            "valid": {"from": "未知", "to": "未知"}}
+    assert op.render("org.catalog_role", role) == "生产企业：尼莫地平片（国药准字H1）"
+    assert op.render("org.catalog_role", {**role, "status": "revoked"}) == "已撤销"
+    assert op.render("org.listing", {"exchange": "SZSE", "code": "000756", "level": "硬编号", "by": "pm-line2"}) == "深交所 000756（硬编号）"
+    member = op.render("org.member_of", {"group": {"object_id": "org:cn_name:甲公司"},
+                                         "valid": {"from": "未知", "to": {"not_before": "2024-10-29", "not_after": "2024-12-31"}}})
+    assert member == "属于 甲公司；生效：起 未知，止 不早于 2024-10-29、不晚于 2024-12-31"
+    assert op.render("org.batch_state", {"by": "pm-line2", "batch": "T1-05-x", "state": "created"}) == "按批次新建"
+    assert op.label_of("org.catalog_role") == ("目录集里的角色", "公司")
+    for p in ("org.catalog_role", "org.listing", "org.batch_state"):
+        assert p in op.MULTI_VALUED
+    shown = op.render("zzz.unknown", role)
+    assert "pm-line2" not in shown and "T1-05-x" not in shown and "product:approval_cn" not in shown

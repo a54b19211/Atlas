@@ -47,6 +47,8 @@ PREDICATES = {
     "reg.list": ("所在名单", "监管名单"), "reg.protection": ("数据保护", "监管名单"), "reg.reg_class": ("注册分类", "监管名单"),
     "reg.spec": ("规格", "监管名单"), "reg.stage": ("阶段", "监管名单"),
     "org.country": ("所在国家", "公司"), "org.alias": ("别名", "公司"),
+    "org.catalog_role": ("目录集里的角色", "公司"), "org.listing": ("上市代码", "公司"), "org.uscc": ("统一社会信用代码", "公司"),
+    "org.member_of": ("属于哪个集团", "公司"), "org.same_as": ("是同一家", "公司"), "org.batch_state": ("写入记录", "公司"),
     "drug.alias": ("别名", "药"), "drug.identity": ("认成了哪个药", "药"), "drug.possibly_same": ("可能是同一个，待人核", "药"),
     "drug.name_check": ("是不是药名", "药"), "drug.approval_no": ("批准文号", "药"),
 }
@@ -62,7 +64,46 @@ TRIAL_ZH = {
                      "TERMINATED": "已终止", "WITHDRAWN": "已撤回", "SUSPENDED": "暂停", "ENROLLING_BY_INVITATION": "邀请入组", "UNKNOWN": "状态不明"},
     "trial.phase": {"EARLY_PHASE1": "早期一期", "PHASE1": "一期", "PHASE2": "二期", "PHASE3": "三期", "PHASE4": "四期", "NA": "不适用"},
 }
-HIDDEN_KEYS = {"object_id", "via", "model", "country_method", "needs_review", "dated", "step", "node_ids", "anchor"}
+HIDDEN_KEYS = {"object_id", "via", "model", "country_method", "needs_review", "dated", "step", "node_ids", "anchor",
+               "by", "batch", "key", "evidence_ref", "product_object_id", "url", "version_id", "field"}  # 写的人、批次号、内部键不上页面
+# 一个对象上本来就有好几条不同值的说法（一家公司在目录集里有几十个角色）：不当“前后说法不一样”并排
+MULTI_VALUED = {"org.catalog_role", "org.listing", "org.same_as_candidate", "org.member_of_candidate", "org.batch_state"}
+EXCHANGE_ZH = {"SZSE": "深交所", "SSE": "上交所", "BSE": "北交所", "HKEX": "港交所", "SEHK": "港交所", "NASDAQ": "纳斯达克", "NYSE": "纽交所"}
+
+
+def _tail(oid) -> str:
+    return str(oid or "").split(":")[-1]
+
+
+def _valid_text(v) -> str:
+    """关系的生效起止：原件没写的照写“未知”。"""
+    if not isinstance(v, dict):
+        return ""
+
+    def one(x):
+        if isinstance(x, dict):
+            return "、".join(f"{'不早于' if k == 'not_before' else '不晚于'} {x[k]}" for k in ("not_before", "not_after") if x.get(k)) or "未知"
+        return str(x or "未知")
+    return f"；生效：起 {one(v.get('from'))}，止 {one(v.get('to'))}"
+
+
+def _render_org(predicate: str, value: dict) -> str | None:
+    if value.get("status") == "revoked":
+        return "已撤销"
+    if predicate == "org.catalog_role":
+        return f"{value.get('role') or ''}：{value.get('product') or ''}（{value.get('approval_no') or ''}）"
+    if predicate == "org.listing":
+        ex = str(value.get("exchange") or "")
+        return f"{EXCHANGE_ZH.get(ex, ex)} {value.get('code') or ''}" + (f"（{value['level']}）" if value.get("level") else "")
+    if predicate == "org.uscc":
+        return str(value.get("uscc") or "")
+    if predicate == "org.member_of":
+        return f"属于 {_tail((value.get('group') or {}).get('object_id'))}" + _valid_text(value.get("valid"))
+    if predicate == "org.same_as":
+        return f"和 {_tail((value.get('anchor') or {}).get('object_id'))} 是同一家" + (f"（{value['level']}）" if value.get("level") else "")
+    if predicate == "org.batch_state":
+        return {"created": "按批次新建", "retracted": "这一批已撤回"}.get(str(value.get("state")), "批次记录")
+    return None
 
 _FABRIC_CACHE: dict = {}  # 版本号 → 出处（版本号不变，不用过期）
 
@@ -92,6 +133,10 @@ def render(predicate: str, value) -> str:
         return COUNTRY.get(code.upper(), code or "未知")
     if predicate == "trial.test_drugs" and isinstance(value, dict):
         return "、".join(d.get("name", "") for d in value.get("drugs", []) if isinstance(d, dict)) or "（无）"
+    if predicate in PREDICATES and predicate.startswith("org.") and isinstance(value, dict):
+        got = _render_org(predicate, value)
+        if got is not None:
+            return got
     if predicate == "drug.possibly_same" and isinstance(value, dict):
         return str(value.get("status") or "待人核")
     if predicate == "reg.dates" and isinstance(value, dict):
@@ -634,7 +679,7 @@ def _conflicts(conn, ref, sources):
         by.setdefault(r["predicate"], []).append(r)
     out, preds = [], []
     for p, rs in by.items():
-        if len({json.dumps(canon(r["value"]), ensure_ascii=False) for r in rs}) < 2:
+        if p in MULTI_VALUED or len({json.dumps(canon(r["value"]), ensure_ascii=False) for r in rs}) < 2:
             continue
         src = sources([r["version_id"] for r in rs if r["version_id"]])
         its = []
