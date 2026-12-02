@@ -1,0 +1,178 @@
+{
+ "version": "t105.20261202.1",
+ "description": "T1-05 公司样本（2 号开发线组长按已采原件逐条摘的，不是名单组抄的）：山东新华制药（母）、新华制药（高密）（子，链一尼莫地平片的生产企业）、榮華（淄博）物業服務（子，2024 年内已被吸收合并）。每个事实带 fabric 已采原件的版本号、PDF 第几页、原话和确认状态。原件没写的不写。",
+ "orgs": [
+  {
+   "name_cn": "山东新华制药股份有限公司",
+   "name_en": "Shandong Xinhua Pharmaceutical Company Limited",
+   "aliases": [
+    "新华制药",
+    "山東新華製藥股份有限公司"
+   ],
+   "exchange": "SZSE",
+   "code": "000756",
+   "uscc": "91370300164103727C",
+   "source": "t105_sample",
+   "source_note": "T1-05 样本，出处逐条见 evidence（港交所已采原件，含转载的深交所 A 股公告）",
+   "evidence": {
+    "name_cn": {
+     "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+     "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+     "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+     "doc_date": "2026-10-19",
+     "source": "hkex",
+     "page": 2,
+     "quote": "证券代码：000756 证券简称：新华制药 公告编号：2026-53 山东新华制药股份有限公司",
+     "level": "硬编号（A 股代码 000756 同页）"
+    },
+    "name_en": {
+     "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+     "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+     "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+     "doc_date": "2026-10-19",
+     "source": "hkex",
+     "page": 1,
+     "quote": "山東新華製藥股份有限公司 Shandong Xinhua Pharmaceutical Company Limited … （股份代碼：00719）",
+     "level": "官方成对出现（同页和繁体全称、H 股代码 00719 并列）"
+    },
+    "aliases": {
+     "新华制药": {
+      "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+      "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+      "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+      "doc_date": "2026-10-19",
+      "source": "hkex",
+      "page": 2,
+      "quote": "证券代码：000756 证券简称：新华制药",
+      "level": "官方成对出现（证券简称，和 A 股代码同一行）"
+     },
+     "山東新華製藥股份有限公司": {
+      "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+      "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+      "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+      "doc_date": "2026-10-19",
+      "source": "hkex",
+      "page": 1,
+      "quote": "山東新華製藥股份有限公司 … （股份代碼：00719） … 將於2026年10月20日在巨潮資訊網 … 刊登本公司《關於尼莫地平片通過仿製藥一致性評價的公告》,茲載列有關文檔之中文版",
+      "level": "硬编号（H 股代码 00719；同一份原件第 2 页即 A 股 000756 的同一公告）"
+     }
+    },
+    "uscc": {
+     "version_id": "0a4bd76b474551b6cbb7715874583bdb2a22fd43ae2f4e266441517f690810f2",
+     "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2024/1029/2024102900304_c.pdf",
+     "doc_title": "關於吸收合併全資子公司的公告",
+     "doc_date": "2024-10-29",
+     "source": "hkex",
+     "page": 2,
+     "quote": "統一社會信用代碼: 91370300164103727C",
+     "level": "硬编号（“合併方基本情況”一节，企業名稱“山東新華製藥股份有限公司”在 PDF 第 1 页末、代码在第 2 页首；另见 2025 年年報 PDF 第 4 页 Unified Social Credit Code 91370300164103727C）"
+    },
+    "code": {
+     "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+     "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+     "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+     "doc_date": "2026-10-19",
+     "source": "hkex",
+     "page": 2,
+     "quote": "证券代码：000756 证券简称：新华制药",
+     "level": "硬编号（A 股代码，深交所）"
+    }
+   },
+   "subsidiaries": [
+    {
+     "name_cn": "新华制药（高密）有限公司",
+     "name_en": "",
+     "evidence": {
+      "version_id": "0b951a733bd2e7bc1eeabe2334f7e4a2b793bf6b10c1b9a0400e9379975e53a3",
+      "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2024/0123/2024012300392_c.pdf",
+      "doc_title": "海外監管公告-關於山東新華制藥股份有限公司及其子公司被認定為高新技術企業的公告",
+      "doc_date": "2024-01-23",
+      "source": "hkex",
+      "page": 2,
+      "quote": "山东新华制药股份有限公司（“新华制药”）之子公司新华制药（高密）有限公司（“高密公司”）",
+      "level": "官方原件写明（母公司本身的公告）"
+     },
+     "valid": {
+      "from": null,
+      "to": null,
+      "proven_on": "2024-01-23",
+      "basis": "公告日；原件没写何时成为子公司、没写终止。2025 年年報（PDF 第 86 页，英文栏）写截至 2025-12-31 持股 100%，但那是英文名，中文名对英文名只是候选，不拿来延长"
+     }
+    },
+    {
+     "name_cn": "榮華（淄博）物業服務有限公司",
+     "name_en": "",
+     "uscc": "91370303567705933M",
+     "aliases": [
+      "新華（淄博）置業有限公司"
+     ],
+     "alias_evidence": {
+      "新華（淄博）置業有限公司": {
+       "version_id": "0a4bd76b474551b6cbb7715874583bdb2a22fd43ae2f4e266441517f690810f2",
+       "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2024/1029/2024102900304_c.pdf",
+       "doc_title": "關於吸收合併全資子公司的公告",
+       "doc_date": "2024-10-29",
+       "source": "hkex",
+       "page": 2,
+       "quote": "企業名稱: 榮華（淄博）物業服務有限公司 (原名：新華（淄博）置業有限公司)",
+       "level": "官方成对出现（曾用名，同一栏括注）"
+      },
+      "uscc": {
+       "version_id": "0a4bd76b474551b6cbb7715874583bdb2a22fd43ae2f4e266441517f690810f2",
+       "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2024/1029/2024102900304_c.pdf",
+       "doc_title": "關於吸收合併全資子公司的公告",
+       "doc_date": "2024-10-29",
+       "source": "hkex",
+       "page": 2,
+       "quote": "企業名稱: 榮華（淄博）物業服務有限公司 … 統一社會信用代碼: 91370303567705933M",
+       "level": "硬编号"
+      }
+     },
+     "evidence": {
+      "version_id": "0a4bd76b474551b6cbb7715874583bdb2a22fd43ae2f4e266441517f690810f2",
+      "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2024/1029/2024102900304_c.pdf",
+      "doc_title": "關於吸收合併全資子公司的公告",
+      "doc_date": "2024-10-29",
+      "source": "hkex",
+      "page": 1,
+      "quote": "榮華（淄博）物業服務有限公司(「榮華（淄博）」) (原名：新華（淄博）置業有限公司) 為本公司的全資子公司",
+      "level": "官方原件写明（母公司本身的公告）"
+     },
+     "valid": {
+      "from": null,
+      "to": {
+       "not_before": "2024-10-29",
+       "not_after": "2024-12-31",
+       "basis": "2024 年年報 PDF 第 82 页：During the Reporting Period, the Company completed the absorption and merger of its wholly-owned subsidiary Ronghua (Zibo) Property Services Co., Ltd.；具体哪天原件没写"
+      },
+      "proven_on": "2024-10-29",
+      "basis": "公告日原件写“現時為本公司的全資子公司”（PDF 第 4 页）；何时成为子公司原件没写"
+     }
+    }
+   ]
+  },
+  {
+   "name_cn": "山东新华制药股份有限公司",
+   "name_en": "",
+   "aliases": [],
+   "exchange": "HKEX",
+   "code": "00719",
+   "uscc": null,
+   "source": "t105_sample",
+   "source_note": "T1-05 样本：H 股代码",
+   "evidence": {
+    "code": {
+     "version_id": "c5bb6a205ac950e04a85392cd8a7f044fc70292fb4f4c7d3c7a534219a79208f",
+     "url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1019/2026101900018_c.pdf",
+     "doc_title": "海外監管公告-關於尼莫地平片通過仿製藥一致性評價的公告",
+     "doc_date": "2026-10-19",
+     "source": "hkex",
+     "page": 1,
+     "quote": "山東新華製藥股份有限公司 Shandong Xinhua Pharmaceutical Company Limited … （股份代碼：00719）",
+     "level": "硬编号（H 股代码，港交所）"
+    }
+   },
+   "subsidiaries": []
+  }
+ ]
+}

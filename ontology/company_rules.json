@@ -1,6 +1,6 @@
 {
-  "version": "c1.20261202.1",
-  "description": "M66 公司名切分、规范化和判断用的规则，人写、有版本。只做写法统一，不去公司后缀。",
+  "version": "c1.20261202.2",
+  "description": "M66 公司名切分、规范化和判断用的规则，人写、有版本。只做写法统一，不去公司后缀。 T1-05：同一家只在已采原件写明时自动并（auto_same_as），名单抄录没核到的、同一字段中英并写的转候选。",
   "non_company_words": ["医院", "大学", "学院", "研究所", "研究院", "卫生", "疾病预防", "协会", "学会", "诊所", "监督管理", "疾控"],
   "process_words": ["生产", "压片", "包衣", "制粒", "灌装", "包装", "检验", "放行", "分装", "原料", "溶剂", "微球", "制剂", "成品", "组装", "有效载荷", "连接子"],
   "cn_company_suffixes": ["有限公司", "有限责任公司", "股份有限公司", "股份公司", "公司", "集团", "药业", "制药", "药厂", "厂", "株式会社"],
@@ -8,9 +8,12 @@
   "min_core_len": 3,
   "candidate_sources": {
     "same_drug_bridge": {"label": "同药桥", "rank": 1},
-    "same_registration_no": {"label": "同登记号", "rank": 2},
-    "old_dict_alias": {"label": "旧字典别名", "rank": 3},
-    "model_proposal": {"label": "模型提的", "rank": 4},
-    "name_contains": {"label": "名字含集团名", "rank": 5}
-  }
+    "listed_unverified": {"label": "名单抄录（已采原件里没核到）", "rank": 2},
+    "same_record": {"label": "同一字段中英并写（规则切的）", "rank": 2},
+    "same_registration_no": {"label": "同登记号", "rank": 3},
+    "old_dict_alias": {"label": "旧字典别名", "rank": 4},
+    "model_proposal": {"label": "模型提的", "rank": 5},
+    "name_contains": {"label": "名字含集团名", "rank": 6}
+  },
+  "auto_same_as": ["official_doc", "listed_verified", "uscc"]
 }

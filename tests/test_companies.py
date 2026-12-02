@@ -80,12 +80,14 @@ def test_joint_pair_only_when_one_company_each_side():
 def test_build_creates_objects_refs_and_only_sourced_merges(world):
     plan, out = run(world)
     r = plan["report"]
-    assert r["same_as"] == {"listed": 2, "same_record": 1} and r["member_of"] == 1 and r["uscc"] == 1
-    assert latest(world, HR_EN, "org.same_as")[0]["anchor"]["object_id"] == HR and latest(world, HR_EN, "org.same_as")[0]["evidence_kind"] == "listed"
-    assert latest(world, "org:cn_name:恒瑞医药", "org.same_as")[0]["anchor"]["object_id"] == HR
-    assert latest(world, SL_EN, "org.same_as")[0]["evidence_kind"] == "same_record"
+    # T1-05：名单抄录没在已采原件里核到、库里也没出现过的（③）不写；同一字段中英并写是规则切的（②），只当候选
+    assert r["same_as"] == {} and r["same_as_three_way"] == {"listed": {"③": 2}, "same_record": {"②": 1}} and r["member_of"] == 1 and r["uscc"] == 1
+    assert latest(world, HR_EN, "org.same_as") is None and latest(world, "org:cn_name:恒瑞医药", "org.same_as") is None
+    assert latest(world, SL_EN, "org.same_as") is None and latest(world, SL, "org.same_as_candidate")[0]["source"] == "same_record"
     assert latest(world, HR_SH, "org.member_of")[0]["group"]["object_id"] == HR and latest(world, HR_SH, "org.same_as") is None  # 子公司连到集团，不并
-    assert latest(world, "application:cde_accept:A1", "app.company_ref")[0] == {"orgs": [HR]}
+    assert latest(world, HR_SH, "org.member_of")[0]["valid"]["to"] == "未知"   # 名单没写起止：未知，不当现在还有效
+    ref = latest(world, "application:cde_accept:A1", "app.company_ref")[0]
+    assert ref["orgs"] == [HR] and ref["role"] == "申请人" and ref["role_field"] == "企业名称" and ref["valid"]["from"] == "未知"
     assert latest(world, "application:cde_accept:A5", "app.company_ref") is None and r["skipped"] == {"non_company": 1}
     assert r["applications"]["with_company"] == 4
     with world.connect() as c:  # 母子没有被并
@@ -95,12 +97,12 @@ def test_build_creates_objects_refs_and_only_sourced_merges(world):
 
 def test_bridge_candidate_is_waiting_for_a_human_not_merged_and_rerun_is_quiet(world):
     plan, _ = run(world)
-    assert [(c["source"], c["subject"], c["other"]) for c in plan["candidates"]] == [("same_drug_bridge", YL, YL_EN)]
+    assert sorted((c["source"], c["subject"], c["other"]) for c in plan["candidates"]) == [("same_drug_bridge", YL, YL_EN), ("same_record", SL, SL_EN)]
     v = latest(world, YL, "org.same_as_candidate")[0]
     assert v["status"] == "待人核" and v["source"] == "same_drug_bridge" and "YL201" in v["evidence"]
     with world.connect() as c:
         rows = C.pending_rows(c)
-        assert rows["count"] == 1 and rows["rows"][0]["kind"] == "same_company" and rows["rows"][0]["source"] == "same_drug_bridge"
+        assert rows["count"] == 2 and rows["rows"][0]["kind"] == "same_company" and rows["rows"][0]["source"] == "same_drug_bridge"
         assert rows["rows"][0]["trials"] == 1 and rows["rows"][0]["applications"] == 1 and YL_EN not in C.main_map(c)
     _, again = run(world)
     assert again["claims_appended"] == 0   # 可重跑：什么都没变就一条都不加
@@ -109,12 +111,12 @@ def test_bridge_candidate_is_waiting_for_a_human_not_merged_and_rerun_is_quiet(w
 def test_model_and_old_dict_candidates_are_tagged_and_ranked_after_the_bridge(world):
     plan, _ = run(world, dict_aliases={7: [("苏州宜联生物医药有限公司", "zh"), ("MediLink Therapeutics (Suzhou) Co., Ltd.", "en")]},
                   model_pairs=[{"cn": "苏州宜联生物医药有限公司", "en": "MediLink Therapeutics (Suzhou) Co., Ltd.", "reason": "音译", "score": 0.7}])
-    assert [c["source"] for c in plan["candidates"]] == ["same_drug_bridge"]   # 同一对只留证据最强的一个来源
+    assert [c["source"] for c in plan["candidates"] if YL in (c["subject"], c["other"])] == ["same_drug_bridge"]   # 同一对只留证据最强的一个来源
     plan2, _ = run(world, model_pairs=[{"cn": "广东东阳光药业有限公司", "en": "MediLink Therapeutics (Suzhou) Co., Ltd.", "reason": "乱提"}])
     assert "model_proposal" in {c["source"] for c in plan2["candidates"]}
     with world.connect() as c:
         rows = C.pending_rows(c)["rows"]
-        assert rows[0]["source"] == "same_drug_bridge" and {r["source"] for r in rows} == {"same_drug_bridge", "model_proposal"}   # 同药桥排最前
+        assert rows[0]["source"] == "same_drug_bridge" and {r["source"] for r in rows} == {"same_drug_bridge", "model_proposal", "same_record"}   # 同药桥排最前
         assert C.main_map(c).get(YL_EN) is None   # 模型提的不并
 
 
@@ -124,7 +126,7 @@ def test_human_same_overrides_and_survives_rerun_and_revoke_restores(world):
         out = C.judge_same_company(c, org_a=YL_EN, org_b=YL, verdict="same", note="年报写明 MediLink 即宜联", by="专家甲")
     assert out["merged"] == {"from": YL_EN, "into": YL} and out["affected"]["trials_n"] == 1
     with world.connect() as c:
-        assert C.main_map(c)[YL_EN] == YL and C.pending_rows(c)["count"] == 0
+        assert C.main_map(c)[YL_EN] == YL and C.pending_rows(c)["count"] == 1   # 剩下的是东阳光那对同字段候选
         j = c.execute(text("SELECT claim_id, value FROM atlas_claims WHERE predicate='human.judgment'")).first()
         assert C.effect_is_latest(c, j[1], j[0])
     _, again = run(world)
@@ -132,7 +134,7 @@ def test_human_same_overrides_and_survives_rerun_and_revoke_restores(world):
     with world.begin() as c:
         C.restore_same_company(c, j[1], 99, "撤销")
     with world.connect() as c:
-        assert YL_EN not in C.main_map(c) and C.pending_rows(c)["count"] == 1   # 撤销后回到待人核
+        assert YL_EN not in C.main_map(c) and C.pending_rows(c)["count"] == 2   # 撤销后回到待人核
 
 
 def test_judgments_different_subsidiary_and_guards(world):
@@ -140,10 +142,10 @@ def test_judgments_different_subsidiary_and_guards(world):
     with world.begin() as c:
         C.judge_same_company(c, org_a=YL, org_b=YL_EN, verdict="different", note="不是", by="专家甲")
     with world.connect() as c:
-        assert C.pending_rows(c)["count"] == 0
+        assert C.pending_rows(c)["count"] == 1   # 剩东阳光那对
     run(world)   # 人说过不是：机器重跑不再把它放回清单
     with world.connect() as c:
-        assert C.pending_rows(c)["count"] == 0
+        assert C.pending_rows(c)["count"] == 1
     with world.begin() as c:
         with pytest.raises(C.CompanyError) as e:
             C.judge_same_company(c, org_a=HR, org_b=HR_SH, verdict="same", note="x", by="专家甲")
@@ -167,4 +169,5 @@ def test_conflicting_listed_name_is_refused_not_guessed(world):
     with world.begin() as conn:
         plan = C.build_plan(conn, RULES, listed=listed)
     assert len(plan["conflicts"]) == 1
-    assert plan["same_as"]["org:registry_name:shared name"]["anchor"] == "org:cn_name:甲有限公司"   # 先到先得，后一家的不并，记入冲突
+    tw = [x for x in plan["three_way"] if x["member"] == "org:registry_name:shared name"]
+    assert [x["anchor"] for x in tw] == ["org:cn_name:甲有限公司"]   # 先到先得，后一家的不并，记入冲突（T1-05：名单没核到、库里没有，③不写）

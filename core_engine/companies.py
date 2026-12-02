@@ -7,11 +7,25 @@
   org.same_as          成员 → 主对象（主对象留中文；外国公司没中文名的留英文）。凭出处才写：listed（上市名单）、same_record（同一字段里一个中文一个英文）、uscc（信用代码相同）；人确认的 method=reviewed
   org.member_of        子公司 → 集团（不并）。来源：上市名单的子公司表、人判断
   org.same_as_candidate / org.member_of_candidate   待人核候选（status=待人核），写明来源（同药桥、同登记号、旧字典别名、模型提的、名字含集团名），一律不自动并
-  org.uscc             上市名单里的统一社会信用代码（带出处）
+  org.uscc             上市名单里的统一社会信用代码（带出处和确认状态 level）
+  org.listing          上市代码（交易所:代码，一家可以有几个；T1-05 加）
+  org.catalog_role     目录集的持有人 / 生产企业（公司对象上，一个产品一个角色一条；T1-05 加）
+  org.batch_state      成批写入记录（这一批新建的对象，撤回时标已撤回；T1-05 加）
 M60 的"确认两家公司是同一家 / 不是 / 是子公司"见 judge_same_company；清单行见 pending_rows。
 命令（经 scripts/atlas.sh run core_engine.companies）：build --dry-run | --apply，最后一行是 JSON。
+
+T1-05 补（只改本文件，不加表不迁移）：
+  角色：app.company_ref / reg.applicant_ref 带 role（申请人）和原件栏名；目录集的持有人、生产企业写 org.catalog_role（公司对象上，一个产品一个角色一条），
+        申办方仍是 trial.sponsor（别处写，这里不动）。四种角色各记各的，不混在一个名单里。
+  生效起止：所有关系说法带 valid {from, to, proven_on, basis}；原件没写的记"未知"，没有终止日的不当"现在还有效"，只写"截至 proven_on 原件还这么写"。
+  只认官方：同一家（org.same_as）只在"已采原件里写明"时自动并（official_doc、listed_verified、uscc 官方）；名单抄录没在已采原件里核到的、
+        同一字段中英并写（规则切出来的）一律转候选（待人核）。三分法：①按规矩真连上 ②规则给出候选 ③库里没有（成员一侧在库里没出现，不写）。
+  成批写：--scope 只写样本几家或随机一小批（--sample N --seed S）；每行带 batch；先出预演文件，--apply 时重算并和预演逐行比，一样才写；
+        retract / restore 只追加，能整批撤、能恢复。
 """
+import hashlib
 import json
+import random
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -30,6 +44,14 @@ PENDING = "待人核"
 CONFIRMED_SAME, CONFIRMED_SUB, CONFIRMED_DIFF, REVOKED = "已确认同一家", "已确认子公司", "确认不同", "已撤销"
 KIND_SAME_COMPANY = "same_company"
 MAX_CHAIN = 5
+UNKNOWN = "未知"
+# 关系说法（会被撤回/恢复的）；多值的说法按 value 里的键区分（候选按对方对象，目录集角色按 key）
+REL_PREDICATES = ("app.company_ref", "reg.applicant_ref", "org.same_as", "org.member_of", "org.uscc", "org.listing", "org.catalog_role",
+                  "org.same_as_candidate", "org.member_of_candidate", "org.batch_state")
+MULTI_KEY = {"org.same_as_candidate": "object_id", "org.member_of_candidate": "object_id", "org.catalog_role": "key", "org.listing": "key"}
+TOMBSTONE = {"app.company_ref": {"orgs": [], "status": "revoked"}, "reg.applicant_ref": {"orgs": [], "status": "revoked"},
+             "org.same_as": {"status": "revoked"}, "org.member_of": {"status": "revoked"}, "org.uscc": {"status": "revoked"},
+             "org.catalog_role": {"status": "revoked"}, "org.listing": {"status": "revoked"}, "org.batch_state": {"state": "retracted"}}
 JUDGMENT_EXTRA: ContextVar[dict | None] = ContextVar("judgment_extra", default=None)  # 见 core_engine/submissions.py
 
 CJK = re.compile(r"[一-鿿]")
@@ -144,8 +166,29 @@ def _latest_rows(conn, predicate: str) -> list:
                              "WHERE predicate = :p ORDER BY subject_id, claim_id DESC"), {"p": predicate}).all()
 
 
-def load_listed(path: Path = LISTED_FILE) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def _latest_rows_dated(conn, predicate: str) -> list:
+    """同 _latest_rows，另带原件那一行的日期（source_date：受理号是承办日期，名单是公示那一行的日期）。"""
+    return conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value, version_id, source_date FROM atlas_claims "
+                             "WHERE predicate = :p ORDER BY subject_id, claim_id DESC"), {"p": predicate}).all()
+
+
+def load_listed(path: Path = LISTED_FILE, extra_paths: list | None = None) -> dict:
+    """上市名单；extra_paths 是另加的名单文件（如 T1-05 样本），行并在后面，版本号连起来。"""
+    listed = json.loads(Path(path).read_text(encoding="utf-8"))
+    for p in extra_paths or []:
+        more = json.loads(Path(p).read_text(encoding="utf-8"))
+        listed = {**listed, "version": f"{listed.get('version')}+{more.get('version')}", "orgs": list(listed["orgs"]) + list(more["orgs"])}
+    return listed
+
+
+def valid_of(v: dict | None, proven_on=None, basis: str = "") -> dict:
+    """关系的生效起止。原件写了就记，没写记"未知"；to 未知不等于现在还有效，读的人只能说"截至 proven_on 原件还这么写"。
+    from/to 可以是日期，也可以是 {"not_before", "not_after", "basis"}（原件只给了一个区间，如"报告期内完成"）。"""
+    v = v or {}
+    out = {"from": v.get("from") or UNKNOWN, "to": v.get("to") or UNKNOWN,
+           "proven_on": str(v.get("proven_on") or proven_on) if (v.get("proven_on") or proven_on) else UNKNOWN,
+           "basis": v.get("basis") or basis}
+    return out
 
 
 def load_dict_aliases(conn) -> dict[int, list[tuple[str, str]]]:
@@ -176,7 +219,7 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
     refs, joint = {"application": {}, "regulatory": {}}, defaultdict(list)
     skipped = Counter()
     sources = Counter()
-    for subject, value, version_id, _ in _latest_rows(conn, "app.companies"):
+    for subject, value, version_id, sdate in _latest_rows_dated(conn, "app.companies"):
         ids = []
         for raw in value or []:
             r = split_names(str(raw), rules)
@@ -184,15 +227,25 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
             ids += [add(n) for n in r["names"]]
             for cn, en in r["joint"]:
                 joint[(cn_id(cn), en_id(en))].append({"subject": subject, "version_id": version_id})
-        refs["application"][subject] = (list(dict.fromkeys(ids)), version_id)
+        refs["application"][subject] = (list(dict.fromkeys(ids)), version_id, sdate)
         sources["app.companies"] += len(value or [])
-    for subject, value, version_id, _ in _latest_rows(conn, "reg.applicant"):
+    for subject, value, version_id, sdate in _latest_rows_dated(conn, "reg.applicant"):
         r = split_names(str(value or ""), rules)
         skipped.update(r["skipped"])
         ids = [add(n) for n in r["names"]]
         for cn, en in r["joint"]:
             joint[(cn_id(cn), en_id(en))].append({"subject": subject, "version_id": version_id})
-        refs["regulatory"][subject] = (list(dict.fromkeys(ids)), version_id)
+        refs["regulatory"][subject] = (list(dict.fromkeys(ids)), version_id, sdate)
+    # 目录集的持有人、生产企业（fabric 导出：每条 {version_id, url, approval_no, product, holder, manufacturer, seen_on}）
+    roles = []
+    for row in extra.get("catalog", []):
+        for role, field, label in (("持有人", "holder", "上市许可持有人"), ("生产企业", "manufacturer", "生产厂商")):
+            for n in split_names(str(row.get(field) or ""), rules)["names"]:
+                if n["lang"] != "cn":
+                    continue
+                roles.append({"org": add(n), "role": role, "approval_no": row.get("approval_no"), "product": row.get("product"),
+                              "version_id": row.get("version_id"), "url": row.get("url"), "seen_on": row.get("seen_on"),
+                              "field": label, "quote": f"{label}：{row.get(field)}"})
     for raw in extra.get("names", []):
         r = split_names(str(raw), rules)
         skipped.update(r["skipped"])
@@ -206,6 +259,7 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
     conflicts: list[dict] = []
     member_of: dict[str, dict] = {}
     uscc: dict[str, dict] = {}
+    listing: dict[tuple, dict] = {}
     groups = defaultdict(list)
     for row in listed["orgs"]:
         c = re.sub(r"\s+", "", unicodedata.normalize("NFKC", row.get("name_cn") or ""))
@@ -215,43 +269,82 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
     for c, rows in groups.items():
         main = cn_id(c)
         add({"name": c, "lang": "cn"})
-        ref0 = {"list_version": listed.get("version"), "code": rows[0].get("code"), "exchange": rows[0].get("exchange")}
         quote = (rows[0].get("source_note") or "")[:300]
-        members: list[tuple[dict, dict]] = []
+        members: list[tuple[dict, dict, dict | None]] = []
+
+        def nm(a: str) -> dict:
+            return {"name": re.sub(r"\s+", "", unicodedata.normalize("NFKC", a)) if CJK.search(a) else a, "lang": "cn" if CJK.search(a) else "en"}
+
         for row in rows:
             ref = {"list_version": listed.get("version"), "code": row.get("code"), "exchange": row.get("exchange")}
+            ev = row.get("evidence") or {}   # T1-05：每个事实带已采原件出处 {version_id, url, page, quote, level}，有就是 official_doc
             for a in [row.get("name_en")] + list(row.get("aliases") or []):
                 a = (a or "").strip()
                 if a:
-                    members.append(({"name": re.sub(r"\s+", "", unicodedata.normalize("NFKC", a)) if CJK.search(a) else a,
-                                     "lang": "cn" if CJK.search(a) else "en"}, ref))
+                    members.append((nm(a), ref, ev.get("name_en") if a == (row.get("name_en") or "").strip() else (ev.get("aliases") or {}).get(a)))
             for sub in row.get("subsidiaries") or []:
                 sc = re.sub(r"\s+", "", unicodedata.normalize("NFKC", sub.get("name_cn") or ""))
                 if sc:
                     sid = add({"name": sc, "lang": "cn"})
-                    member_of.setdefault(sid, {"group": main, "evidence_kind": "listed_subsidiary", "evidence_ref": ref, "quote": quote})
+                    sev = sub.get("evidence")
+                    member_of.setdefault(sid, {"group": main, "evidence_kind": "official_doc" if sev else "listed_subsidiary",
+                                               "evidence_ref": {**ref, "doc": sev} if sev else ref, "quote": (sev or {}).get("quote") or quote,
+                                               "valid": valid_of(sub.get("valid"), basis="" if sub.get("valid") else "名单没写起止")})
                     if (sub.get("name_en") or "").strip():
                         e = add({"name": sub["name_en"].strip(), "lang": "en"})
-                        same_as.setdefault(e, {"anchor": sid, "evidence_kind": "listed", "evidence_ref": ref, "quote": quote})
+                        eev = (sub.get("alias_evidence") or {}).get(sub["name_en"].strip())
+                        same_as.setdefault(e, {"anchor": sid, "evidence_kind": "official_doc" if eev else "listed",
+                                               "evidence_ref": {**ref, "doc": eev} if eev else ref, "quote": (eev or {}).get("quote") or quote})
+                    for a in sub.get("aliases") or []:   # 曾用名等：只收原件写明的（带 alias_evidence），否则不收
+                        aev = (sub.get("alias_evidence") or {}).get(a)
+                        a_id = add(nm(a))
+                        if aev and a_id != sid:
+                            same_as.setdefault(a_id, {"anchor": sid, "evidence_kind": "official_doc", "evidence_ref": {**ref, "doc": aev},
+                                                      "quote": aev.get("quote", "")})
+            if row.get("code") and row.get("exchange"):   # 上市代码（硬编号）：样本带已采原件出处；名单抄录的记"候选"
+                cev = ev.get("code")
+                listing.setdefault((main, f"{row['exchange']}:{row['code']}"), {"exchange": row["exchange"], "code": row["code"],
+                                                                                "evidence_ref": {**ref, "doc": cev} if cev else ref,
+                                                                                "level": "硬编号" if cev else "候选（名单抄录，已采原件里没核到）",
+                                                                                "quote": (cev or {}).get("quote") or quote})
             u = (row.get("uscc") or "").strip().upper()
             if USCC.match(u):
+                uev = ev.get("uscc")
                 uscc.setdefault(u, {"mains": []})["mains"].append(main)
-                uscc[u].update(ref=ref, quote=quote)
-        for n, ref in members:
+                uscc[u].update(ref={**ref, "doc": uev} if uev else ref, quote=(uev or {}).get("quote") or quote,
+                               level="硬编号" if uev else "候选（名单抄录，已采原件里没核到）")
+            for sub in row.get("subsidiaries") or []:   # 子公司自己的信用代码（原件写明才收）
+                su, suev = (sub.get("uscc") or "").strip().upper(), (sub.get("alias_evidence") or {}).get("uscc")
+                sc = re.sub(r"\s+", "", unicodedata.normalize("NFKC", sub.get("name_cn") or ""))
+                if USCC.match(su) and suev and sc:
+                    uscc.setdefault(su, {"mains": []})["mains"].append(cn_id(sc))
+                    uscc[su].update(ref={**ref, "doc": suev}, quote=suev.get("quote", ""), level="硬编号")
+        for n, ref, mev in members:
             mid = add(n)
             if mid == main:
                 continue
             if mid in same_as and same_as[mid]["anchor"] != main:
                 conflicts.append({"object": mid, "a": same_as[mid]["anchor"], "b": main, "why": "名单里两家都写了这个名字"})
                 continue
-            same_as.setdefault(mid, {"anchor": main, "evidence_kind": "listed", "evidence_ref": ref, "quote": quote})
+            same_as.setdefault(mid, {"anchor": main, "evidence_kind": "official_doc" if mev else "listed",
+                                     "evidence_ref": {**ref, "doc": mev} if mev else ref, "quote": (mev or {}).get("quote") or quote})
         core_words = {w for w in [re.sub(r"(股份)?有限(责任)?公司$|股份公司$|[(（]集团[)）]|集团$", "", c)] if len(w) >= rules["min_core_len"]}
         core_words |= {a for a in (x for r in rows for x in (r.get("aliases") or [])) if CJK.search(a) and len(a) >= rules["min_core_len"]}
         cores[main] = sorted(core_words)
     for u, d in uscc.items():
         mains = sorted(set(d["mains"]))
         for m in mains[1:]:
-            same_as.setdefault(m, {"anchor": mains[0], "evidence_kind": "uscc", "evidence_ref": {**d["ref"], "uscc": u}, "quote": d["quote"]})
+            same_as.setdefault(m, {"anchor": mains[0], "evidence_kind": "uscc" if d.get("level") == "硬编号" else "uscc_listed",
+                                   "evidence_ref": {**d["ref"], "uscc": u}, "quote": d["quote"]})
+    # 名单抄录的对子：fabric 已采官方原件（同一股票代码）里同一份原件两边都写着，才算核到（导出时算好，见 ops/fabric_company_export.py）
+    verified = {(cn_id(x["member"]) if CJK.search(x["member"]) else en_id(x["member"]), cn_id(x["anchor"])): x
+                for x in extra.get("listed_verified", []) if x.get("both_in_one_doc")}
+    for mid, d in same_as.items():
+        if d["evidence_kind"] == "listed":
+            hit = verified.get((mid, d["anchor"]))
+            if hit:
+                d.update(evidence_kind="listed_verified", evidence_ref={**d["evidence_ref"], "doc": {"version_id": hit["example"][0][0], "title": hit["example"][0][1],
+                                                                                                     "docs_with_both": hit["both_in_one_doc"]}})
 
     # 路 2：同一个字段里一个中文一个英文
     en_for_cn = defaultdict(set)
@@ -268,6 +361,22 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
             continue
         same_as[e] = {"anchor": c, "evidence_kind": "same_record", "evidence_ref": hits[0], "quote": f"同一字段中英文并写（共 {len(hits)} 处）"}
         joint_merged += 1
+
+    # 三分法（T1-05）：①按规矩真连上（已采原件写明，成员在库里出现过；样本的 official_doc 不看出现没出现）
+    # ②规则给出候选（名单抄录没核到、同字段中英并写等，成员在库里出现过）→ 转候选待人核  ③库里没有（成员一侧在库里没出现过）→ 不写
+    auto_kinds = set(rules.get("auto_same_as") or ["official_doc", "listed_verified", "uscc"])
+    present = {o for k in ("application", "regulatory") for v in refs[k].values() for o in v[0]}
+    present |= {r[0] for r in conn.execute(text("SELECT DISTINCT value->>'object_id' FROM atlas_claims WHERE predicate = 'trial.sponsor'"))}
+    present |= {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE kind = 'org'"))}
+    three_way, demoted = [], {}
+    for m, d in sorted(same_as.items()):
+        auto = d["evidence_kind"] in auto_kinds
+        cls = ("①" if (m in present or d["evidence_kind"] == "official_doc") else "③") if auto else ("②" if m in present else "③")
+        three_way.append({"member": m, "anchor": d["anchor"], "evidence_kind": d["evidence_kind"], "class": cls})
+        if cls != "①":
+            demoted[m] = {**d, "class": cls}
+    for m in demoted:
+        del same_as[m]
 
     def root(o: str) -> str:
         seen = [o]
@@ -286,7 +395,7 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
         objects[oid] = name_votes[oid].most_common(1)[0][0] if name_votes.get(oid) else oid.split(":", 2)[2]
 
     # 候选
-    ref_counts = Counter(o for ids, _ in refs["application"].values() for o in ids)
+    ref_counts = Counter(o for ids, *_ in refs["application"].values() for o in ids)
     cands: dict[tuple, dict] = {}
 
     def candidate(a: str, b: str, source: str, score: float, evidence: str, relation: str = "same"):
@@ -300,6 +409,13 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
         item = {"subject": subj, "other": other, "source": source, "score": score, "evidence": evidence[:400], "relation": relation}
         if prev is None or rules["candidate_sources"][source]["rank"] < rules["candidate_sources"][prev["source"]]["rank"]:
             cands[key] = item
+
+    # ⓪ 三分法里的②：规则对上的同一家，只当候选
+    src_of = {"listed": "listed_unverified", "same_record": "same_record", "uscc_listed": "listed_unverified"}
+    for m, d in sorted(demoted.items()):
+        if d["class"] == "②" and d["evidence_kind"] in src_of:
+            candidate(m, d["anchor"], src_of[d["evidence_kind"]], 1,
+                      f"{rules['candidate_sources'][src_of[d['evidence_kind']]]['label']}：{d['quote'][:200]}；出处 {json.dumps(d['evidence_ref'], ensure_ascii=False)[:150]}")
 
     # ① 同药桥
     app_cn = defaultdict(set)
@@ -357,7 +473,7 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
                           f"名字里含集团名“{[w for w in words if w in o.split(':', 2)[2]][0]}”，可能是子公司，要年报或公告当出处", "subsidiary")
 
     apps_total = conn.execute(text("SELECT count(*) FROM atlas_objects WHERE kind = 'application'")).scalar() or 0
-    with_ref = sum(1 for ids, _ in refs["application"].values() if ids)
+    with_ref = sum(1 for ids, *_ in refs["application"].values() if ids)
     report = {"rules_version": rules["version"], "listed_version": listed.get("version"),
               "objects": {"cn": sum(o.startswith("org:cn_name:") for o in objects), "en": sum(o.startswith("org:registry_name:") for o in objects)},
               "skipped": dict(skipped),
@@ -367,9 +483,12 @@ def build_plan(conn, rules: dict | None = None, listed: dict | None = None, extr
               "candidates": dict(Counter(c["source"] for c in cands.values())), "model_unmatched": model_unmatched,
               "applications": {"total": apps_total, "with_company": with_ref,
                                "share": round(with_ref / apps_total, 4) if apps_total else None},
-              "regulatory_with_company": sum(1 for ids, _ in refs["regulatory"].values() if ids)}
+              "regulatory_with_company": sum(1 for ids, *_ in refs["regulatory"].values() if ids),
+              "same_as_three_way": {k: dict(Counter(x["class"] for x in three_way if x["evidence_kind"] == k)) for k in sorted({x["evidence_kind"] for x in three_way})},
+              "catalog_roles": dict(Counter(r["role"] for r in roles)), "listing": len(listing)}
     return {"objects": objects, "refs": refs, "same_as": same_as, "member_of": member_of, "uscc": uscc, "candidates": list(cands.values()),
-            "conflicts": conflicts, "root": root, "ref_counts": ref_counts, "report": report}
+            "conflicts": conflicts, "root": root, "ref_counts": ref_counts, "report": report, "three_way": three_way, "roles": roles,
+            "present": present, "listing": listing}
 
 
 # ── 写库（只追加，可重跑）──────────────────────────────────────────────
@@ -381,62 +500,235 @@ def _insert_many(conn, rows: list[dict]):
                        "quote": (r.get("quote") or "")[:300]} for r in rows[i:i + 5000]])
 
 
-def apply_plan(conn, plan: dict, rules: dict) -> dict:
-    conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
-    objs = [_obj(o, n) for o, n in plan["objects"].items()]
-    for i in range(0, len(objs), 5000):
-        conn.execute(text("INSERT INTO atlas_objects (object_id, kind, id_scheme, id_value, name) VALUES (:object_id, :kind, :id_scheme, :id_value, :name) "
-                          "ON CONFLICT (object_id) DO NOTHING"), objs[i:i + 5000])
+def product_id(approval_no: str) -> str:
+    """和 T1-06 上市产品对象同一个写法：全角转半角、去空格。只作指向，产品对象有没有建不影响这里。"""
+    return "product:approval_cn:" + re.sub(r"\s+", "", unicodedata.normalize("NFKC", approval_no or ""))
+
+
+LEVEL_OF = {"official_doc": "官方成对出现", "listed_verified": "官方成对出现（名单抄录，已采原件核到）", "uscc": "硬编号"}
+
+
+def expand_scope(plan: dict, seeds) -> set:
+    """范围：种子对象，加上和它们"同一家"或"母子"相连的对象（来回扩到不再变）。"""
+    s = set(seeds)
+    while True:
+        n = len(s)
+        for m, d in plan["same_as"].items():
+            if m in s or d["anchor"] in s:
+                s |= {m, d["anchor"]}
+        for ch, d in plan["member_of"].items():
+            if ch in s or d["group"] in s:
+                s |= {ch, d["group"]}
+        if len(s) == n:
+            return s
+
+
+def scope_plan(plan: dict, scope: set) -> dict:
+    """只留范围内的：对象、指向（受理号/名单上只留范围内的公司，标 partial）、同一家、母子、信用代码、两端都在范围内的候选、目录集角色。"""
+    refs = {}
+    for k, rs in plan["refs"].items():
+        refs[k] = {}
+        for subj, (ids, vid, sdate, *_) in rs.items():
+            keep = [o for o in ids if o in scope]
+            if keep:
+                refs[k][subj] = (keep, vid, sdate, len(keep) < len(ids))
+    return {**plan, "objects": {o: n for o, n in plan["objects"].items() if o in scope}, "refs": refs,
+            "same_as": {m: d for m, d in plan["same_as"].items() if m in scope},
+            "member_of": {c: d for c, d in plan["member_of"].items() if c in scope},
+            "uscc": {u: {**d, "mains": [m for m in d["mains"] if m in scope]} for u, d in plan["uscc"].items() if any(m in scope for m in d["mains"])},
+            "candidates": [c for c in plan["candidates"] if c["subject"] in scope and c["other"] in scope],
+            "roles": [r for r in plan.get("roles", []) if r["org"] in scope],
+            "listing": {k: v for k, v in plan.get("listing", {}).items() if k[0] in scope},
+            "three_way": [x for x in plan.get("three_way", []) if x["member"] in scope]}
+
+
+def pick_pairs(plan: dict, sample: int | None, seed: int, classes=("①", "②"), exclude_kinds=("official_doc",)) -> list[dict]:
+    """放量那一批的随机小批：从三分法的①②里按种子随机抽 N 对（不取前 N 个）。样本（official_doc）另一批写，不算在里面。"""
+    pool = sorted((x for x in plan.get("three_way", []) if x["class"] in classes and x["evidence_kind"] not in exclude_kinds),
+                  key=lambda x: (x["member"], x["anchor"]))
+    return pool if not sample or sample >= len(pool) else sorted(random.Random(seed).sample(pool, sample), key=lambda x: (x["member"], x["anchor"]))
+
+
+def read_latest(conn) -> dict:
+    """每个关系说法（按主语、谓词、多值键）现在最新的值和来路；候选按对子。"""
     latest = {}
     for pred in ("app.company_ref", "reg.applicant_ref", "org.same_as", "org.member_of", "org.uscc"):
         latest[pred] = {s: (v, m) for s, v, m in conn.execute(text(
             "SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims WHERE predicate = :p ORDER BY subject_id, claim_id DESC"), {"p": pred})}
-    cand_latest = {}
-    for pred in ("org.same_as_candidate", "org.member_of_candidate"):
-        for s, v in conn.execute(text("SELECT DISTINCT ON (subject_id, value->>'object_id') subject_id, value FROM atlas_claims "
-                                      "WHERE predicate = :p ORDER BY subject_id, value->>'object_id', claim_id DESC"), {"p": pred}):
-            cand_latest[(pred, s, v.get("object_id"))] = v
+    for pred in ("org.same_as_candidate", "org.member_of_candidate", "org.catalog_role", "org.listing"):
+        k = MULTI_KEY[pred]
+        latest[pred] = {(s, v.get(k)): (v, m) for s, v, m in conn.execute(text(
+            f"SELECT DISTINCT ON (subject_id, value->>'{k}') subject_id, value, method FROM atlas_claims "
+            f"WHERE predicate = :p ORDER BY subject_id, value->>'{k}', claim_id DESC"), {"p": pred})}
+    latest["objects"] = {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE kind = 'org'"))}
+    return latest
+
+
+def plan_rows(plan: dict, rules: dict, latest: dict, batch: str | None = None, by: str = "") -> tuple[list[dict], list[dict], dict]:
+    """要写的对象和说法（纯计算，不碰库）。latest 见 read_latest。返回 (新对象, 说法行, 报数)。batch 给了就每行带 batch。"""
+    def tag(v: dict) -> dict:
+        return {**v, "batch": batch, "by": by} if batch else v
+
+    def doc_vid(ref) -> str | None:   # 出处是已采原件的，说法行的 version_id 就填那份原件的版本
+        return ((ref or {}).get("doc") or {}).get("version_id") if isinstance(ref, dict) else None
+
+    objs = [_obj(o, n) for o, n in sorted(plan["objects"].items()) if o not in latest.get("objects", set())]
     rows, skipped_human = [], 0
-    for kind, pred in (("application", "app.company_ref"), ("regulatory", "reg.applicant_ref")):
-        for subject, (ids, vid) in plan["refs"][kind].items():
-            if ids and (latest[pred].get(subject) or (None,))[0] != {"orgs": ids}:
-                rows.append({"subject_id": subject, "predicate": pred, "value": {"orgs": ids}, "method": "registry", "version_id": vid,
-                             "quote": "；".join(objects_name(plan, o) for o in ids)})
+    for kind, pred, field in (("application", "app.company_ref", "企业名称"), ("regulatory", "reg.applicant_ref", "申请人")):
+        for subject, (ids, vid, sdate, *rest) in sorted(plan["refs"][kind].items()):
+            cur = (latest[pred].get(subject) or ({},))[0] or {}
+            if not ids or (cur.get("orgs") == ids and cur.get("role") == "申请人"):
+                continue
+            value = {"orgs": ids, "role": "申请人", "role_field": field,
+                     "valid": valid_of(None, proven_on=sdate, basis="原件这一行的日期（受理号是承办日期，名单是那一行的日期）；原件没写起止")}
+            if rest and rest[0]:
+                value["partial"] = True   # 只写了范围内的公司，这一行原件里还有别的公司
+            rows.append({"subject_id": subject, "predicate": pred, "value": tag(value), "method": "registry", "version_id": vid,
+                         "quote": "；".join(objects_name(plan, o) for o in ids)})
     for member, d in sorted(plan["same_as"].items()):
         cur = latest["org.same_as"].get(member)
         value = {"anchor": {"type": "object", "object_id": d["anchor"]}, "status": "matched", "evidence_kind": d["evidence_kind"],
-                 "evidence_ref": d["evidence_ref"]}
-        if cur and (cur[1] == "reviewed" or cur[0].get("anchor") == value["anchor"]):
+                 "evidence_ref": d["evidence_ref"], "level": ((d["evidence_ref"].get("doc") or {}).get("level") if isinstance(d["evidence_ref"], dict) else None)
+                 or LEVEL_OF.get(d["evidence_kind"], "官方成对出现")}
+        if cur and (cur[1] == "reviewed" or (cur[0].get("anchor") == value["anchor"] and cur[0].get("status") == "matched")):
             skipped_human += cur[1] == "reviewed"
             continue
-        rows.append({"subject_id": member, "predicate": "org.same_as", "value": value, "method": "registry", "quote": d["quote"]})
+        rows.append({"subject_id": member, "predicate": "org.same_as", "value": tag(value), "method": "registry", "quote": d["quote"],
+                     "version_id": doc_vid(d["evidence_ref"])})
     for child, d in sorted(plan["member_of"].items()):
-        value = {"group": {"object_id": d["group"]}, "status": "matched", "evidence_kind": d["evidence_kind"], "evidence_ref": d["evidence_ref"]}
+        value = {"group": {"object_id": d["group"]}, "status": "matched", "evidence_kind": d["evidence_kind"], "evidence_ref": d["evidence_ref"],
+                 "valid": d.get("valid") or valid_of(None, basis="名单没写起止")}
         cur = latest["org.member_of"].get(child)
-        if not cur or (cur[1] != "reviewed" and cur[0].get("group") != value["group"]):
-            rows.append({"subject_id": child, "predicate": "org.member_of", "value": value, "method": "registry", "quote": d["quote"]})
+        if not cur or (cur[1] != "reviewed" and (cur[0].get("group") != value["group"] or cur[0].get("status") != "matched")):
+            rows.append({"subject_id": child, "predicate": "org.member_of", "value": tag(value), "method": "registry", "quote": d["quote"],
+                         "version_id": doc_vid(d["evidence_ref"])})
     for u, d in sorted(plan["uscc"].items()):
         for main in sorted(set(d["mains"])):
-            value = {"uscc": u, "evidence_ref": d["ref"]}
-            if (latest["org.uscc"].get(main) or (None,))[0] != value:
-                rows.append({"subject_id": main, "predicate": "org.uscc", "value": value, "method": "registry", "quote": d["quote"]})
+            value = {"uscc": u, "evidence_ref": d["ref"], "level": d.get("level", "硬编号")}
+            cur = (latest["org.uscc"].get(main) or ({},))[0] or {}
+            if cur.get("uscc") != u or cur.get("level") != value["level"]:
+                rows.append({"subject_id": main, "predicate": "org.uscc", "value": tag(value), "method": "registry", "quote": d["quote"],
+                             "version_id": doc_vid(d["ref"])})
+    for (main, key), d in sorted(plan.get("listing", {}).items()):
+        cur = (latest["org.listing"].get((main, key)) or ({},))[0] or {}
+        value = {"key": key, "exchange": d["exchange"], "code": d["code"], "evidence_ref": d["evidence_ref"], "level": d["level"], "status": "matched"}
+        if cur.get("status") == "matched" and cur.get("level") == d["level"]:
+            continue
+        rows.append({"subject_id": main, "predicate": "org.listing", "value": tag(value), "method": "registry", "quote": d["quote"],
+                     "version_id": doc_vid(d["evidence_ref"])})
+    for r in sorted(plan.get("roles", []), key=lambda r: (r["org"], r["role"], r["approval_no"] or "", r["version_id"] or "")):
+        key = f"{r['role']}|{r['approval_no']}"
+        cur = (latest["org.catalog_role"].get((r["org"], key)) or ({},))[0] or {}
+        if cur.get("status") != "revoked" and cur.get("version_id") == r["version_id"]:
+            continue
+        value = {"key": key, "role": r["role"], "approval_no": r["approval_no"], "product": r["product"], "product_object_id": product_id(r["approval_no"]),
+                 "field": r["field"], "url": r["url"], "version_id": r["version_id"], "status": "matched",
+                 "valid": valid_of(None, proven_on=r.get("seen_on"), basis="目录集采到那天这一栏这么写；目录集没写生效起止")}
+        rows.append({"subject_id": r["org"], "predicate": "org.catalog_role", "value": tag(value), "method": "registry", "version_id": r["version_id"],
+                     "quote": r["quote"]})
     cand_new = cand_kept = 0
-    for c in plan["candidates"]:
+    for c in sorted(plan["candidates"], key=lambda c: (c["relation"], c["subject"], c["other"])):
         pred = "org.member_of_candidate" if c["relation"] == "subsidiary" else "org.same_as_candidate"
         value = {"object_id": c["other"], "status": PENDING, "source": c["source"], "source_label": rules["candidate_sources"][c["source"]]["label"],
                  "score": c["score"], "evidence": c["evidence"], "relation": c["relation"]}
-        seen = [cand_latest.get((pred, c["subject"], c["other"])), cand_latest.get((pred, c["other"], c["subject"]))]
-        if any(s and s.get("status") != PENDING for s in seen):   # 人已经判过（确认/不同/撤销）：不再提
+        seen = [(latest[pred].get((c["subject"], c["other"])) or (None,))[0], (latest[pred].get((c["other"], c["subject"])) or (None,))[0]]
+        if any(s and s.get("status") not in (PENDING, REVOKED) for s in seen):   # 人已经判过（确认/不同）：不再提
             cand_kept += 1
             continue
-        if any(s and all(s.get(k) == value[k] for k in ("source", "score", "evidence")) for s in seen):
+        if any(s and s.get("status") == PENDING and all(s.get(k) == value[k] for k in ("source", "score", "evidence")) for s in seen):
             continue
-        rows.append({"subject_id": c["subject"], "predicate": pred, "value": value, "method": "model" if c["source"] == "model_proposal" else "registry",
+        rows.append({"subject_id": c["subject"], "predicate": pred, "value": tag(value), "method": "model" if c["source"] == "model_proposal" else "registry",
                      "quote": c["evidence"]})
         cand_new += 1
+    if batch:   # 写入记录：这一批新建的对象各记一条，撤回时据此标"已撤回"
+        rows += [{"subject_id": o["object_id"], "predicate": "org.batch_state", "value": {"state": "created", "batch": batch, "by": by},
+                  "method": "registry", "quote": f"第 {batch} 批新建"} for o in objs]
+    return objs, rows, {"objects_new": len(objs), "claims": len(rows), "by_predicate": dict(Counter(r["predicate"] for r in rows)),
+                        "candidates_new": cand_new, "candidates_left_alone_because_judged": cand_kept, "same_as_left_alone_reviewed": skipped_human}
+
+
+def rows_digest(objs: list[dict], rows: list[dict]) -> str:
+    return hashlib.sha256(json.dumps([objs, rows], ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def insert_rows(conn, objs: list[dict], rows: list[dict]):
+    conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
+    for i in range(0, len(objs), 5000):
+        conn.execute(text("INSERT INTO atlas_objects (object_id, kind, id_scheme, id_value, name) VALUES (:object_id, :kind, :id_scheme, :id_value, :name) "
+                          "ON CONFLICT (object_id) DO NOTHING"), objs[i:i + 5000])
     _insert_many(conn, rows)
-    return {"objects_offered": len(objs), "claims_appended": len(rows), "by_predicate": dict(Counter(r["predicate"] for r in rows)),
-            "candidates_new": cand_new, "candidates_left_alone_because_judged": cand_kept, "same_as_left_alone_reviewed": skipped_human}
+
+
+def apply_plan(conn, plan: dict, rules: dict, batch: str | None = None, by: str = "") -> dict:
+    conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
+    objs, rows, rep = plan_rows(plan, rules, read_latest(conn), batch, by)
+    # 和 M66 一样：对象全量提供（已存在的跳过），说法只追加
+    all_objs = [_obj(o, n) for o, n in plan["objects"].items()]
+    insert_rows(conn, all_objs, rows)
+    return {"objects_offered": len(all_objs), "claims_appended": len(rows), **rep}
+
+
+# ── 撤回、恢复（只追加）────────────────────────────────────────────────
+def claim_key(predicate: str, subject: str, value: dict) -> tuple:
+    return (subject, predicate, (value or {}).get(MULTI_KEY[predicate]) if predicate in MULTI_KEY else "")
+
+
+def retract_rows(batch_claims: list[tuple], history: dict, batch: str, by: str, reason: str) -> tuple[list[dict], list[dict]]:
+    """batch_claims: [(claim_id, subject, predicate, value, method)]，是这一批写的行；history: 键 → [(claim_id, value, method)]（按 claim_id 升序，含这一批）。
+    每个键：现在最新一条若还是这一批写的，就追加"这一批之前的样子"（没有就写撤销墓碑）；若后来别人又写过，不动，列进 skipped。"""
+    first, last = {}, {}
+    for cid, s, p, v, m in sorted(batch_claims):
+        k = claim_key(p, s, v)
+        first.setdefault(k, cid)
+        last[k] = cid
+    out, skipped = [], []
+    for k in sorted(first):
+        subject, pred, mk = k
+        hist = history.get(k, [])
+        if not hist or hist[-1][0] != last[k]:
+            skipped.append({"subject": subject, "predicate": pred, "key": mk, "why": "这一批之后又有新说法（可能是人判的），不撤"})
+            continue
+        prior = [h for h in hist if h[0] < first[k]]
+        if prior:
+            value, method = {**prior[-1][1]}, prior[-1][2]
+        else:
+            value, method = {**TOMBSTONE.get(pred, {"status": REVOKED})}, "registry"
+            if pred in ("org.same_as_candidate", "org.member_of_candidate"):
+                value = {"object_id": mk, "status": REVOKED}
+            elif pred in ("org.catalog_role", "org.listing"):
+                value["key"] = mk
+        value.pop("batch", None)
+        value.update(retracts=batch, by=by, reason=reason)
+        out.append({"subject_id": subject, "predicate": pred, "value": value, "method": method, "quote": f"撤回第 {batch} 批：{reason}"[:300]})
+    return out, skipped
+
+
+def restore_rows(batch_claims: list[tuple], history: dict, batch: str, by: str) -> list[dict]:
+    """撤回的恢复：键的最新一条是"撤回第 batch 批"的，把这一批写的那条原样再追加一遍（带 restores）。"""
+    last = {}
+    for cid, s, p, v, m in sorted(batch_claims):
+        if not (v or {}).get("restores"):
+            last[claim_key(p, s, v)] = (v, m)
+    out = []
+    for k, (v, m) in sorted(last.items()):
+        hist = history.get(k, [])
+        if hist and (hist[-1][1] or {}).get("retracts") == batch:
+            out.append({"subject_id": k[0], "predicate": k[1], "value": {**v, "restores": batch, "by": by}, "method": m,
+                        "quote": f"恢复第 {batch} 批"})
+    return out
+
+
+def _batch_history(conn, batch: str) -> tuple[list[tuple], dict]:
+    conn.execute(text("SET LOCAL statement_timeout = '600s'"))
+    bc = [tuple(r) for r in conn.execute(text("SELECT claim_id, subject_id, predicate, value, method FROM atlas_claims "
+                                              "WHERE predicate = ANY(:p) AND value->>'batch' = :b ORDER BY claim_id"), {"p": list(REL_PREDICATES), "b": batch})]
+    subs = sorted({r[1] for r in bc})
+    hist = defaultdict(list)
+    if subs:
+        for cid, s, p, v, m in conn.execute(text("SELECT claim_id, subject_id, predicate, value, method FROM atlas_claims "
+                                                 "WHERE subject_id = ANY(:s) AND predicate = ANY(:p) ORDER BY claim_id"), {"s": subs, "p": list(REL_PREDICATES)}):
+            hist[claim_key(p, s, v)].append((cid, v, m))
+    return bc, hist
 
 
 def objects_name(plan: dict, oid: str) -> str:
@@ -686,8 +978,38 @@ def _snapshot(conn, plan: dict, patterns: dict[str, str]) -> dict:
     return out
 
 
+def _scope_ids(names: list[str]) -> set:
+    return {n if n.startswith("org:") else (cn_id(re.sub(r"\s+", "", unicodedata.normalize("NFKC", n))) if CJK.search(n) else en_id(n)) for n in names}
+
+
+def spot_sheet(preview: dict, per_class: int, seed: int) -> list[dict]:
+    """随机抽检单：按类（说法 + 来路/角色/候选来源）每类随机抽 per_class 条（不足就全拿），种子固定可复现。判、理由两栏空着给人或 AI 抽检员填。"""
+    by_cls = defaultdict(list)
+    for r in preview["rows"]:
+        v = r["value"]
+        if r["predicate"] == "org.batch_state":
+            continue
+        cls = r["predicate"] + "/" + str(v.get("evidence_kind") or v.get("role") or v.get("source") or v.get("level") or "")
+        by_cls[cls].append(r)
+    out = []
+    for cls in sorted(by_cls):
+        rows = sorted(by_cls[cls], key=lambda r: json.dumps(r, ensure_ascii=False, sort_keys=True))
+        pick = rows if len(rows) <= per_class else random.Random(f"{seed}:{cls}").sample(rows, per_class)
+        for r in pick:
+            v = r["value"]
+            other = (v.get("anchor") or {}).get("object_id") or (v.get("group") or {}).get("object_id") or v.get("object_id") or v.get("uscc") \
+                or v.get("approval_no") or "、".join(v.get("orgs") or [])
+            ev = v.get("evidence_ref") if isinstance(v.get("evidence_ref"), dict) else {}
+            doc = (ev or {}).get("doc") or {}
+            out.append({"类": cls, "类内条数": len(rows), "主语": r["subject_id"], "对方": other, "版本": r.get("version_id") or doc.get("version_id") or "",
+                        "位置": doc.get("page") or v.get("field") or v.get("role_field") or "", "原话": r.get("quote") or "",
+                        "起止": json.dumps(v.get("valid"), ensure_ascii=False) if v.get("valid") else "", "判": "", "理由": "", "判的人": ""})
+    return out
+
+
 def main(argv=None) -> int:
     import argparse
+    import csv
 
     from db.session import get_engine
 
@@ -695,36 +1017,112 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="command", required=True)
     b = sub.add_parser("build", help="建公司对象、挂指向、写出处并上的说法、写候选（候选一律待人核）")
     g = b.add_mutually_exclusive_group(required=True)
-    g.add_argument("--dry-run", action="store_true", help="只算，报会建多少对象、多少 same_as、多少候选（按来源分）")
-    g.add_argument("--apply", action="store_true", help="真写（只追加，可重跑）")
-    b.add_argument("--extra-file", help="fabric 侧一次性导出的 JSON（目录集持有人、登记平台申请人、同登记号对子）")
+    g.add_argument("--dry-run", action="store_true", help="只算（只读事务），报数；带 --out 写预演文件")
+    g.add_argument("--apply", action="store_true", help="真写（只追加）；带 --plan 时重算并和预演逐行比，一样才写")
+    b.add_argument("--extra-file", help="fabric 侧只读导出的 JSON（ops/fabric_company_export.py：名字、同登记号对子、目录集角色、名单对子核对）")
+    b.add_argument("--listed-extra", action="append", default=[], help="另加的名单文件（如 ontology/company_sample_t105.json），可给多次")
     b.add_argument("--model-file", help="模型提的候选 JSON：[{cn, en, reason, score}]（不在这里调模型）")
     b.add_argument("--no-dict", action="store_true", help="不读旧字典")
     b.add_argument("--snapshot", action="store_true", help="dry-run 时附上恒瑞、宜联、百济三家的现状")
+    b.add_argument("--scope-names", help="只写这几家（JSON：名字或对象号的列表），连带同一家、母子相连的对象")
+    b.add_argument("--scope-pairs", action="store_true", help="只写三分法①②里的对子（放量那一批），配 --sample N --seed S 随机一小批")
+    b.add_argument("--sample", type=int, help="随机抽 N 对（不取前 N 个）")
+    b.add_argument("--seed", type=int, default=20261202)
+    b.add_argument("--batch", help="批号；成批写必须带，撤回靠它")
+    b.add_argument("--by", default="", help="谁执行的")
+    b.add_argument("--out", help="dry-run：预演文件写到这里")
+    b.add_argument("--plan", help="apply：预演文件，重算后逐行比，一样才写")
+    for name in ("retract", "restore"):
+        r = sub.add_parser(name, help="撤回 / 恢复一批（只追加）；不带 --apply 只报会加几行")
+        r.add_argument("--batch", required=True)
+        r.add_argument("--by", required=True)
+        r.add_argument("--apply", action="store_true")
+        if name == "retract":
+            r.add_argument("--reason", required=True)
+    s = sub.add_parser("spot-sheet", help="从预演文件随机抽抽检单（每类 N 条，种子固定）")
+    s.add_argument("--plan", required=True)
+    s.add_argument("--per-class", type=int, default=200)
+    s.add_argument("--seed", type=int, default=20261202)
+    s.add_argument("--out", required=True)
     sub.add_parser("pending", help="打印等人核的公司候选（M60 清单的行）").add_argument("--limit", type=int, default=20)
     args = p.parse_args(argv)
+    if args.command == "spot-sheet":
+        rows = spot_sheet(json.loads(Path(args.plan).read_text(encoding="utf-8")), args.per_class, args.seed)
+        with open(args.out, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["类"])
+            w.writeheader()
+            w.writerows(rows)
+        print(json.dumps({"rows": len(rows), "classes": dict(Counter(r["类"] for r in rows)), "out": args.out}, ensure_ascii=False))
+        return 0
     engine = get_engine()
     if args.command == "pending":
         with engine.connect() as conn:
             conn.execute(text("SET LOCAL statement_timeout = '60s'"))
             print(json.dumps(pending_rows(conn, args.limit), ensure_ascii=False))
         return 0
+    if args.command in ("retract", "restore"):
+        with engine.connect() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            bc, hist = _batch_history(conn, args.batch)
+        if args.command == "retract":
+            rows, skipped = retract_rows(bc, hist, args.batch, args.by, args.reason)
+        else:
+            rows, skipped = restore_rows(bc, hist, args.batch, args.by), []
+        res = {"command": args.command, "batch": args.batch, "batch_claims": len(bc), "rows_to_append": len(rows),
+               "by_predicate": dict(Counter(r["predicate"] for r in rows)), "skipped": skipped[:50], "applied": False}
+        if args.apply and rows:
+            with engine.begin() as conn:
+                _insert_many(conn, rows)
+            res["applied"] = True
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
     rules = load_rules()
     extra = json.loads(Path(args.extra_file).read_text(encoding="utf-8")) if args.extra_file else None
     model = json.loads(Path(args.model_file).read_text(encoding="utf-8")) if args.model_file else None
+    listed = load_listed(LISTED_FILE, args.listed_extra)
+    scoped = bool(args.scope_names or args.scope_pairs)
+    if args.apply and scoped and not (args.batch and args.by.strip() and args.plan):
+        print(json.dumps({"error": "成批写要带 --batch、--by 和 --plan（预演文件）"}, ensure_ascii=False))
+        return 2
     with engine.connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        conn.execute(text("SET LOCAL statement_timeout = '120s'"))
+        conn.execute(text("SET LOCAL statement_timeout = '600s'"))
         dict_aliases = None if args.no_dict else load_dict_aliases(conn)
-        plan = build_plan(conn, rules, extra=extra, dict_aliases=dict_aliases, model_pairs=model)
+        plan = build_plan(conn, rules, listed=listed, extra=extra, dict_aliases=dict_aliases, model_pairs=model)
         snap = _snapshot(conn, plan, {"恒瑞": "恒瑞", "宜联": "宜联", "百济": "百济神州"}) if args.snapshot else None
-    result = {"mode": "dry-run" if args.dry_run else "apply", "report": plan["report"], "conflicts": plan["conflicts"][:20]}
+        picked = None
+        if args.scope_names:
+            plan = scope_plan(plan, expand_scope(plan, _scope_ids(json.loads(Path(args.scope_names).read_text(encoding="utf-8")))))
+        elif args.scope_pairs:
+            picked = pick_pairs(plan, args.sample, args.seed)
+            ends = {x["member"] for x in picked} | {x["anchor"] for x in picked}
+            plan = scope_plan(plan, ends)
+        latest = read_latest(conn)
+    objs, rows, rep = plan_rows(plan, rules, latest, args.batch, args.by.strip())
+    digest = rows_digest(objs, rows)
+    result = {"mode": "dry-run" if args.dry_run else "apply", "report": plan["report"], "conflicts": plan["conflicts"][:20],
+              "scoped": scoped, "batch": args.batch, "would_write": rep, "digest": digest,
+              "three_way_in_scope": dict(Counter(x["class"] for x in plan.get("three_way", [])))}
+    if picked is not None:
+        result["pairs"] = {"picked": len(picked), "sample": args.sample, "seed": args.seed, "by_class": dict(Counter(x["class"] for x in picked))}
     if snap:
         result["snapshot"] = snap
+    if args.dry_run and args.out:
+        Path(args.out).write_text(json.dumps({**result, "objects": objs, "rows": rows, "three_way": plan.get("three_way", []),
+                                              "picked": picked}, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     if args.apply:
+        if args.plan:
+            want = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+            if want.get("digest") != digest:
+                print(json.dumps({**result, "error": "重算的结果和预演文件不一样（库或原件变了），没写；请重新预演给人看"}, ensure_ascii=False))
+                return 3
         with engine.begin() as conn:
-            result["applied"] = apply_plan(conn, plan, rules)
-    print(json.dumps(result, ensure_ascii=False))
+            if scoped:
+                insert_rows(conn, objs, rows)
+                result["applied"] = {"objects_new": len(objs), "claims_appended": len(rows)}
+            else:
+                result["applied"] = apply_plan(conn, plan, rules, args.batch, args.by.strip())
+    print(json.dumps(result, ensure_ascii=False, default=str))
     return 0
 
 
