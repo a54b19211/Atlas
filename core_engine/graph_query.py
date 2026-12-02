@@ -150,7 +150,7 @@ def attach_versions(engine, info: dict, body: dict, relevant: list[str]) -> dict
     out = _wrap(info, body, relevant)
     ids = step_claim_ids(out)
     versions = {}
-    if ids:
+    if ids and engine is not None:  # 测试里假的图没有库：版本按"版本未知"计
         with engine.connect() as conn:
             conn.execute(text("SET LOCAL statement_timeout = '5s'"))
             versions = {r[0]: r[1] for r in conn.execute(text("SELECT claim_id, version_id FROM atlas_claims WHERE claim_id = ANY(:i)"), {"i": ids})}
