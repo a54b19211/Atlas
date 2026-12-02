@@ -111,8 +111,10 @@ def submit(body: SubmitIn, _: str = Depends(require_admin)):
 
 @subs.get("")
 def list_subs(group_id: str | None = Query(None, pattern=ACCOUNT), submitter: str | None = Query(None, pattern=ACCOUNT),
-              status: str | None = Query(None, pattern="^(pending_teacher|approved|rejected)$"), limit: int = Query(500, ge=1, le=2000)):
-    return _run(S.list_submissions, group_id=group_id, submitter=submitter, status=status, limit=limit)
+              status: str | None = Query(None, pattern="^(pending_teacher|approved|rejected)$"), limit: int = Query(500, ge=1, le=2000),
+              offset: int = Query(0, ge=0)):
+    """一页最多 2000 条；回里 total、remaining、next_offset 说清楚还有多少没给（T1-03）。"""
+    return _run(S.list_submissions, group_id=group_id, submitter=submitter, status=status, limit=limit, offset=offset)
 
 
 @subs.post("/{sid}/approve")
@@ -210,13 +212,13 @@ def next_item(labeler: str = Query(pattern=ACCOUNT), group_id: str = Query(patte
 
 @labels.get("")
 def list_labels(group_id: str | None = Query(None, pattern=ACCOUNT), labeler: str | None = Query(None, pattern=ACCOUNT),
-                limit: int = Query(1000, ge=1, le=5000)):
-    return _run(S.list_labels, group_id=group_id, labeler=labeler, limit=limit)
+                limit: int = Query(1000, ge=1, le=5000), offset: int = Query(0, ge=0)):
+    return _run(S.list_labels, group_id=group_id, labeler=labeler, limit=limit, offset=offset)
 
 
 @labels.get("/disputes")
-def disputes(group_id: str | None = Query(None, pattern=ACCOUNT)):
-    return _run(S.disputes, group_id=group_id)
+def disputes(group_id: str | None = Query(None, pattern=ACCOUNT), limit: int = Query(1000, ge=1, le=5000), offset: int = Query(0, ge=0)):
+    return _run(S.disputes, group_id=group_id, limit=limit, offset=offset)
 
 
 @labels.post("/{item_id}")
@@ -231,11 +233,13 @@ def decide(item_id: int, body: DecideIn, _: str = Depends(require_admin)):
 
 @evidence.get("/drug-link")
 def drug_link_rows(objects: str = Query(..., min_length=3, max_length=6000)):
-    """认药一页的题：每个写法（代表药对象）的候选（最多 5 个，带来源和候选卡）、写法一边的依据、同写法另外几个跟着连、理由里程序算得出不成立的。内网读口，给雷达后端一次取一页（最多 20 个）。"""
+    """认药一页的题：每个写法（代表药对象）的候选（最多 5 个，带来源和候选卡）、写法一边的依据、同写法另外几个跟着连、理由里程序算得出不成立的。
+    内网读口，给雷达后端一次取一页（最多 20 个）；问多了只答前 20 个，没答的列在 not_answered、个数在 remaining（T1-03：不再悄悄只答前 20 个）。"""
     from core_engine import drug_link_view as D
     from core_engine import judgments as J
 
-    ids = [x for x in objects.split(",") if x][:20]
+    asked = [x for x in objects.split(",") if x]
+    ids, rest = asked[:DRUG_LINK_PAGE], asked[DRUG_LINK_PAGE:]
 
     def run(engine=None):
         from db.session import get_engine
@@ -247,6 +251,9 @@ def drug_link_rows(objects: str = Query(..., min_length=3, max_length=6000)):
                 cands = [{**c, "reasons_allowed": D.reasons_allowed(v["name"], c)} for c in v["candidates"]]
                 out.append({"object_id": oid, "name": v["name"], "ok": v["ok"], "candidates": cands, "spelling_side": v["spelling_side"],
                             "follow_n": len(J.spelling_followers(conn, oid, {}))})
-        return {"rows": out}
+        return {"rows": out, "remaining": len(rest), "not_answered": rest}
 
     return _run(run)
+
+
+DRUG_LINK_PAGE = 20  # 认药题一次最多答 20 个（每个现算候选，慢）

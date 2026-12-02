@@ -330,8 +330,10 @@ def bundle_rows(rows, subject_ids: list[str]) -> list[dict]:
     result = []
     for b in out.values():
         fv, last = b.pop("_fv"), b.pop("_last")
+        if isinstance(b.get("drug_diff"), dict) and b["drug_diff"].get("revoked"):  # M61 按批次撤回的不算（T1-03）
+            b.pop("drug_diff")
         source_id, record = origin_of(b["object_id"])
-        row = {**b, "applications": [v["object_id"] for v in b["applications"].values()], "drugs": list(b["drugs"].values()),
+        row = {**b, "applications": [v["object_id"] for v in b["applications"].values()], "drugs": [v for v in b["drugs"].values() if not v.get("revoked")],
                "source_id": source_id, "source_record_id": record,
                "field_versions": {k: {"version_id": v, "version_label": provenance.label(v)} for k, v in fv.items()}}
         result.append(provenance.stamp(row, last))
@@ -364,8 +366,9 @@ def list_regulatory(list_code: str | None = None, since: str | None = None, engi
 
 
 def of_drug(drug_object_id: str, engine=None) -> list[dict]:
-    """GET /api/objects/drugs/{object_id}/regulatory：这个药名下的监管事项。"""
-    return _query("c.predicate = 'reg.drug' AND c.value->>'object_id' = :d", {"d": drug_object_id}, engine)
+    """GET /api/objects/drugs/{object_id}/regulatory：这个药名下的监管事项（连药被按批次撤回了的不算）。"""
+    rows = _query("c.predicate = 'reg.drug' AND c.value->>'object_id' = :d", {"d": drug_object_id}, engine)
+    return [r for r in rows if any(d.get("object_id") == drug_object_id for d in r["drugs"])]
 
 
 def of_application(accept_no: str, engine=None) -> list[dict]:

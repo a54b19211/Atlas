@@ -33,7 +33,7 @@ def reasons() -> dict:
     return json.loads(REASONS_JSON.read_text(encoding="utf-8"))
 
 
-FIRST_BATCH_LAST_TIER = 3  # 学生第一批只发人核清单的前四档（带剂量真药、卡和命中里的药、中国申办方三期、监管名单），其余等小类抽检结果
+FIRST_BATCH_LAST_TIER = judgments.STUDENT_LAST_TIER  # 学生第一批只发人核清单的前四档（带剂量真药、卡和命中里的药、中国申办方三期、监管名单），其余等小类抽检结果
 CONFLICT_CODES = ("changed", "not_latest", "already", "already_revoked", "cycle", "parent_child", "same_group")
 
 
@@ -82,7 +82,7 @@ def claim(*, task: str, assignee: str, group_id: str, want: int, candidates: lis
     """按候选的顺序给这个人分条：每条最多分给两个人、他没分到过、两边都有出处（判断）才分；分到够数为止。返回他全部分到的条。"""
     if task not in ("judgment", "label"):
         raise ReviewError(400, "bad_task", "没有这种任务")
-    new = 0
+    new, looked = 0, 0
     with _engine(engine).begin() as conn:
         _timeout(conn)
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('review_assignments'))"))  # 同时分条的人排队，免得同一条分给第三个人
@@ -90,6 +90,7 @@ def claim(*, task: str, assignee: str, group_id: str, want: int, candidates: lis
         for c in candidates:
             if new >= want:
                 break
+            looked += 1
             key = c["key"]
             if key in have:
                 continue
@@ -104,7 +105,8 @@ def claim(*, task: str, assignee: str, group_id: str, want: int, candidates: lis
                          {"t": task, "k": key, "a": assignee, "g": group_id})
             have.add(key)
             new += 1
-    return {"keys": sorted(have), "new": new}
+    # looked：这次看了几个候选；not_looked：够数就停了、没看的还有几个（雷达分批送候选，靠它知道要不要接着送）
+    return {"keys": sorted(have), "new": new, "looked": looked, "not_looked": len(candidates) - looked}
 
 
 def assigned(*, task: str, assignee: str, engine=None) -> dict:
@@ -233,14 +235,22 @@ REVOKED_COL = ("EXISTS (SELECT 1 FROM atlas_claims rv WHERE rv.predicate = 'huma
                "AND rv.value->>'revokes' = judgment_submissions.judgment_id::text) AS judgment_revoked")
 
 
-def list_submissions(*, group_id: str | None, submitter: str | None, status: str | None, limit: int = 500, engine=None) -> dict:
+def _page_info(total: int, offset: int, returned: int) -> dict:
+    """真要截断时说清楚还有多少没给（T1-03）。"""
+    remaining = max(total - offset - returned, 0)
+    return {"total": total, "offset": offset, "remaining": remaining, "next_offset": offset + returned if remaining else None}
+
+
+def list_submissions(*, group_id: str | None, submitter: str | None, status: str | None, limit: int = 500, offset: int = 0, engine=None) -> dict:
+    where = ("WHERE (CAST(:g AS text) IS NULL OR group_id = :g) AND (CAST(:s AS text) IS NULL OR submitter = :s) "
+             "AND (CAST(:t AS text) IS NULL OR status = :t)")
+    p = {"g": group_id, "s": submitter, "t": status}
     with _engine(engine).connect() as conn:
         _timeout(conn)
-        rows = conn.execute(text(
-            f"SELECT {SUB_COLS}, {REVOKED_COL} FROM judgment_submissions WHERE (CAST(:g AS text) IS NULL OR group_id = :g) "
-            "AND (CAST(:s AS text) IS NULL OR submitter = :s) AND (CAST(:t AS text) IS NULL OR status = :t) ORDER BY id DESC LIMIT :l"),
-            {"g": group_id, "s": submitter, "t": status, "l": limit}).mappings().all()
-    return {"count": len(rows), "rows": [_sub_row(r) for r in rows]}
+        rows = conn.execute(text(f"SELECT {SUB_COLS}, {REVOKED_COL} FROM judgment_submissions {where} ORDER BY id DESC LIMIT :l OFFSET :o"),
+                            {**p, "l": limit, "o": offset}).mappings().all()
+        total = conn.execute(text(f"SELECT count(*) FROM judgment_submissions {where}"), p).scalar_one()
+    return {"count": len(rows), "rows": [_sub_row(r) for r in rows], **_page_info(total, offset, len(rows))}
 
 
 def _locked(conn, sid: int) -> dict:
@@ -521,13 +531,17 @@ def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str,
     return {"ok": True, "item_id": item_id}
 
 
-def _items_view(conn, where: str, params: dict, limit: int) -> list[dict]:
+def _items_total(conn, where: str, params: dict) -> int:
+    return conn.execute(text(f"SELECT count(*) FROM label_items i WHERE {where}"), params).scalar_one()
+
+
+def _items_view(conn, where: str, params: dict, limit: int, offset: int = 0) -> list[dict]:
     rows = conn.execute(text(
         "SELECT i.item_id, i.kind, i.a, i.b, i.known_answer, d.decided_by, d.answer AS d_answer, d.decided_at, "
         "(SELECT coalesce(jsonb_agg(jsonb_build_object('labeler', x.labeler, 'group_id', x.group_id, 'answer', x.answer, 'note', x.note, "
         "'labeled_at', x.labeled_at, 'seconds', x.seconds) ORDER BY x.id), '[]'::jsonb) FROM label_answers x WHERE x.item_id = i.item_id) AS answers "
-        f"FROM label_items i LEFT JOIN label_decisions d ON d.item_id = i.item_id WHERE {where} ORDER BY i.item_id LIMIT :limit"),
-        {**params, "limit": limit}).mappings().all()
+        f"FROM label_items i LEFT JOIN label_decisions d ON d.item_id = i.item_id WHERE {where} ORDER BY i.item_id LIMIT :limit OFFSET :offset"),
+        {**params, "limit": limit, "offset": offset}).mappings().all()
     out = []
     for r in rows:
         ans = r["answers"]
@@ -544,24 +558,28 @@ def _items_view(conn, where: str, params: dict, limit: int) -> list[dict]:
     return out
 
 
-def list_labels(*, group_id: str | None, labeler: str | None, limit: int = 1000, engine=None) -> dict:
+def list_labels(*, group_id: str | None, labeler: str | None, limit: int = 1000, offset: int = 0, engine=None) -> dict:
+    where = ("EXISTS (SELECT 1 FROM label_answers y WHERE y.item_id = i.item_id "
+             "AND (CAST(:g AS text) IS NULL OR y.group_id = :g) AND (CAST(:l AS text) IS NULL OR y.labeler = :l))")
+    p = {"g": group_id, "l": labeler}
     with _engine(engine).connect() as conn:
         _timeout(conn)
-        rows = _items_view(conn, "EXISTS (SELECT 1 FROM label_answers y WHERE y.item_id = i.item_id "
-                                 "AND (CAST(:g AS text) IS NULL OR y.group_id = :g) AND (CAST(:l AS text) IS NULL OR y.labeler = :l))",
-                           {"g": group_id, "l": labeler}, limit)
-    return {"count": len(rows), "rows": rows}
+        rows = _items_view(conn, where, p, limit, offset)
+        total = _items_total(conn, where, p)
+    return {"count": len(rows), "rows": rows, **_page_info(total, offset, len(rows))}
 
 
-def disputes(*, group_id: str | None, limit: int = 1000, engine=None) -> dict:
+def disputes(*, group_id: str | None, limit: int = 1000, offset: int = 0, engine=None) -> dict:
+    where = ("NOT EXISTS (SELECT 1 FROM label_decisions d2 WHERE d2.item_id = i.item_id) "
+             "AND (SELECT count(*) FROM label_answers z WHERE z.item_id = i.item_id) = 2 "
+             "AND (SELECT count(DISTINCT z.answer) FROM label_answers z WHERE z.item_id = i.item_id) = 2 "
+             "AND (CAST(:g AS text) IS NULL OR EXISTS (SELECT 1 FROM label_answers y WHERE y.item_id = i.item_id AND y.group_id = :g))")
+    p = {"g": group_id}
     with _engine(engine).connect() as conn:
         _timeout(conn)
-        rows = _items_view(conn, "NOT EXISTS (SELECT 1 FROM label_decisions d2 WHERE d2.item_id = i.item_id) "
-                                 "AND (SELECT count(*) FROM label_answers z WHERE z.item_id = i.item_id) = 2 "
-                                 "AND (SELECT count(DISTINCT z.answer) FROM label_answers z WHERE z.item_id = i.item_id) = 2 "
-                                 "AND (CAST(:g AS text) IS NULL OR EXISTS (SELECT 1 FROM label_answers y WHERE y.item_id = i.item_id AND y.group_id = :g))",
-                           {"g": group_id}, limit)
-    return {"count": len(rows), "rows": rows}
+        rows = _items_view(conn, where, p, limit, offset)
+        total = _items_total(conn, where, p)
+    return {"count": len(rows), "rows": rows, **_page_info(total, offset, len(rows))}
 
 
 def decide(item_id: int, *, decided_by: str, answer: str, engine=None) -> dict:

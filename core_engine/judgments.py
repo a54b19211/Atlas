@@ -529,8 +529,9 @@ def drug_priority(conn, drug_ids: list[str], dt: dict) -> dict[str, int]:
     if conn.execute(text("SELECT to_regclass('atlas_census_members') IS NOT NULL")).scalar():
         p3 = {r[0] for r in conn.execute(text(
             "SELECT nct FROM atlas_census_members WHERE pull_id = (SELECT max(pull_id) FROM atlas_census_pulls WHERE ok) AND phases ? 'PHASE3'"))}
-    reg = {r[0] for r in conn.execute(text(
-        "SELECT DISTINCT value->>'object_id' FROM atlas_claims WHERE predicate = 'reg.drug' AND value->>'object_id' IS NOT NULL"))}
+    reg = {r[0] for r in conn.execute(text(  # 每个（名单条目、药）最新一条；M61 按批次撤回了的（revoked）不算
+        "SELECT o FROM (SELECT DISTINCT ON (subject_id, value->>'object_id') value->>'object_id' AS o, value ? 'revoked' AS gone FROM atlas_claims "
+        "WHERE predicate = 'reg.drug' AND value->>'object_id' IS NOT NULL ORDER BY subject_id, value->>'object_id', claim_id DESC) t WHERE NOT gone"))}
     out = {}
     for d in drug_ids:
         out[d] = 1 if d in cards else 2 if p3 & set(dt.get(d, [])) else 3 if d in reg else 4
@@ -581,14 +582,43 @@ def _note(text, name):
 
     return program_note(text, name) if text else text
 
-def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
+STUDENT_KINDS = ("country", "same_drug", "drug_link", "not_drug_name")  # 学生能判的四种（同一家公司学生还判不了）
+STUDENT_LAST_TIER = 3  # 认药清单学生只拿前四档（带剂量真药、卡和命中里的药、中国申办方三期、监管名单），第 4 档等小类抽检
+AUDIENCES = ("student", "teacher_only")
+
+
+def for_audience(rows: list[dict], audience: str | None) -> list[dict]:
+    """按"给谁"筛（T1-03：在 atlas 这边筛好再给，不让雷达先截前 N 行再筛）。
+    student：能交给学生的——四种题；认药只要前四档、不要只给老师的。teacher_only：只给老师判的认药写法（不论哪一档）。空：全部。"""
+    if not audience:
+        return rows
+    if audience == "student":
+        return [r for r in rows if r["kind"] in STUDENT_KINDS and not r.get("teacher_only")
+                and (r["kind"] != "drug_link" or r.get("tier", 0) <= STUDENT_LAST_TIER)]
+    if audience == "teacher_only":
+        return [r for r in rows if r.get("teacher_only")]
+    raise JudgmentError("bad_audience", "没有这种给谁")
+
+
+def cut(rows: list, offset: int = 0, limit: int | None = None) -> tuple[list, dict]:
+    """真要截断时说清楚还有多少没给：total 是筛完的全数，remaining 是这一页之后还剩几行，next_offset 是下一页从哪开始（没有了就是空）。"""
+    page = rows[offset:offset + limit] if limit else rows[offset:]
+    remaining = max(len(rows) - offset - len(page), 0)
+    return page, {"total": len(rows), "offset": offset, "returned": len(page), "remaining": remaining,
+                  "next_offset": offset + len(page) if remaining else None}
+
+
+def pending(kind: str | None = None, limit: int | None = None, engine=None, audience: str | None = None, offset: int = 0) -> dict:
     """三类待判断：模型判成中国但标了要复核且无复核结论的公司；最新一条 drug.possibly_same 仍是"待人核"的药对（两边只算一对）；
     最新一条 drug.name_check 是 unsure 且没被人复核过的药。每行带涉及的试验登记号（最多 200 个）和 trials 个数，
-    排序在雷达侧（要加上本周信号和卡）；这里按试验数、名字稳定排。counts 是三类的全数，不受 limit 影响。"""
+    排序在雷达侧（要加上本周信号和卡）；这里按试验数、名字稳定排。counts 是各类的全数，不受 audience、limit 影响。
+    audience（给谁）先筛，再按 offset、limit 取一页；不给 limit 就是筛完的整张。回里 total、remaining 说清楚还有多少没给。"""
     from db.session import get_engine
 
     if kind and kind not in PENDING_KINDS:
         raise JudgmentError("bad_kind", "没有这一类")
+    if audience and audience not in AUDIENCES:
+        raise JudgmentError("bad_audience", "没有这种给谁")
     rows = []
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
@@ -674,12 +704,14 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "same_company"):
         rows += companies["rows"]
     rows.sort(key=lambda r: (not r.get("first"), -r["trials"], r["object"]["name"] or "", r["object"]["id"]))
-    # 只给老师的排最前：雷达只取前 5,000 行，4 档的老师条原来排在后面取不到（学生池本来就滤掉它们，其余顺序不变）
+    # 只给老师的排最前（12-02 补法，留着：要截断时它们也不会被截到后面）
     link_rows.sort(key=lambda r: (not r.get("teacher_only"), r["tier"], -r["trials"], r["object"]["name"] or ""))
     rows += link_rows
+    rows = for_audience(rows, audience)
+    page, more = cut(rows, offset, limit)
     tiers = Counter(g["tier"] for g in groups)
-    return {"counts": counts, "rows": rows[:limit], "drug_link_objects": len(links),
-            "drug_link_tiers": {TIER_LABEL[t]: tiers[t] for t in sorted(TIER_LABEL)}}
+    return {"counts": counts, "rows": page, "audience": audience, **more, "audience_counts": dict(Counter(r["kind"] for r in rows)),
+            "drug_link_objects": len(links), "drug_link_tiers": {TIER_LABEL[t]: tiers[t] for t in sorted(TIER_LABEL)}}
 
 
 # ── 留痕 ──────────────────────────────────────────────────────────────
