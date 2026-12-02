@@ -16,6 +16,7 @@ class DrugLinkIn(BaseModel):
     drug: str = Field(min_length=3, max_length=300)
     anchor: str | None = Field(None, max_length=300)
     suggested_name: str | None = Field(None, max_length=120)
+    expect_claim_id: int | None = None
     note: str = Field(min_length=1, max_length=500)
     verdict: str | None = None  # 占位：提交接口对没有"是/不是"的选项会填一个
 

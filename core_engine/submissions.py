@@ -238,7 +238,8 @@ def approve(sid: int, *, decided_by: str, engine=None) -> dict:
                          {"d": decided_by, "j": out["judgment_id"], "i": sid})
     except (judgments.JudgmentError, co.CompanyError) as exc:
         raise ReviewError(409 if exc.code in CONFLICT_CODES else 400, exc.code, exc.message) from None
-    return {"ok": True, "id": sid, "status": "approved", "judgment_id": out["judgment_id"], "affected": out.get("affected")}
+    return {"ok": True, "id": sid, "status": "approved", "judgment_id": out["judgment_id"], "affected": out.get("affected"),
+            **({"followed": out.get("followed", 0)} if s["kind"] == "drug_link" else {})}  # 认药：同写法另外几个跟着连了
 
 
 def reject(sid: int, *, decided_by: str, reason: str, engine=None) -> dict:

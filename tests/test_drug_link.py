@@ -106,7 +106,7 @@ def test_approve_writes_human_link_follows_same_spelling_and_revoke_restores(wor
     sub = S.list_submissions(group_id=None, submitter=None, status=None, engine=world)["rows"][0]
     assert sub["payload"]["cand"]["name"] == "GABAPENTIN" and sub["expect_claim_id"] == before_rep["claim_id"]
     out = S.approve(sid, decided_by="u9teach", engine=world)
-    assert out["status"] == "approved" and out["judgment_id"]
+    assert out["status"] == "approved" and out["judgment_id"] and out["followed"] == 1
     rep, fol = latest(world, REP), latest(world, FOL)
     assert rep["method"] == "reviewed" and rep["value"]["status"] == "matched" and rep["value"]["step"] == "review"
     assert rep["value"]["anchor"]["node_ids"] == ["CHEMBL940"] and rep["value"]["judgment_id"] == out["judgment_id"]
@@ -146,7 +146,7 @@ def test_router_model_accepts_drug_link_payload_and_refuses_extra_keys():
 
     from api.routers.judgment_review import MODELS, SubmitIn
 
-    ok = MODELS["drug_link"].model_validate({"drug": REP, "anchor": "skeleton:CHEMBL940", "note": "x", "verdict": None}).model_dump()
+    ok = MODELS["drug_link"].model_validate({"drug": REP, "anchor": "skeleton:CHEMBL940", "note": "x", "verdict": None, "expect_claim_id": 5}).model_dump()
     assert ok["drug"] == REP and ok["anchor"] == "skeleton:CHEMBL940"
     with pytest.raises(ValidationError):
         MODELS["drug_link"].model_validate({"drug": REP, "note": "x", "payload": 1})
