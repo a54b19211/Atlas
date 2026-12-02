@@ -164,3 +164,34 @@ def test_router_model_accepts_drug_link_payload_and_refuses_extra_keys():
     SubmitIn(kind="not_drug_name", payload={}, submitter="u111aaa", group_id="g1", note="x", choice="is_drug")  # M69 第二段 R7
     with pytest.raises(ValidationError):
         SubmitIn(kind="no_such_kind", payload={}, submitter="u111aaa", group_id="g1", note="x")
+
+
+def test_card_matched_alias_definition_and_neutral_source(world):
+    """写法里整词出现的别名标亮（别名多时也不被截掉）；定义按 UMLS → NCI → 底图摘要；来源文字不提“原来连过”。"""
+    pid = "ZZP1"
+    with world.begin() as c:
+        c.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name, xrefs, props, node_type) VALUES (1, :n, 'drug', 'chembl', :n, 'ZORKUMAB', CAST(:x AS jsonb), CAST(:p AS jsonb), 'Antibody')"),
+                  {"n": pid, "x": json.dumps({"source_ids": ["X1"]}), "p": json.dumps({"mrdef": "UMLS definition text", "description": "skeleton summary"})})
+        for a in ["aaa one", "aab two", "aac three", "aad four", "aae five", "aaf six", "zprolia"]:  # 字母序第 7 个才是对上的，旧写法会被截掉
+            c.execute(text("INSERT INTO atlas_skel_aliases (version_id, node_id, alias_norm, alias, alias_kind) VALUES (1, :n, :a, :a, 'name')"), {"n": pid, "a": a})
+        c.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name, xrefs, props) VALUES (1, 'ZZP2', 'drug', 'chembl', 'ZZP2', 'Plainmab', CAST(:x AS jsonb), CAST(:p AS jsonb))"),
+                  {"x": json.dumps({"source_ids": ["X2"]}), "p": json.dumps({"description": "skeleton summary only"})})
+        c.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name, xrefs, props) VALUES (1, 'ZZP3', 'drug', 'chembl', 'ZZP3', 'Emptymab', CAST(:x AS jsonb), '{}')"),
+                  {"x": json.dumps({"source_ids": ["X3"]})})
+    ver = {"skel": 1, "ncit": None, "chembl": None}
+    with world.connect() as c:
+        cd = dlv.card(c, f"skeleton:{pid}", ver, None, "Zorkumab 60 mg/ml [ZProlia]")
+        assert cd["matched_alias"] == "zprolia" and cd["aliases"][0] == "zprolia" and len(cd["aliases"]) == 6
+        assert (cd["definition"], cd["definition_source"]) == ("UMLS definition text", "UMLS")
+        c2 = dlv.card(c, "skeleton:ZZP2", ver, None, "Plainmab 5 mg")
+        assert (c2["definition"], c2["definition_source"]) == ("skeleton summary only", "底图摘要") and c2["matched_alias"] is None
+        assert dlv.card(c, "skeleton:ZZP3", ver, None, "x")["definition"] == ""
+    # 来源文字：earlier 按实际依据显示，哪里都不提“撤回”“连过”
+    with world.begin() as c:
+        obj(c, "drug:dev_code:g9", "drug", "Qqq 60 mg/ml [ZProlia]")
+        identity(c, "drug:dev_code:g9", revoked_from={"via": "alias", "anchor": {"type": "skeleton", "node_ids": [pid]}})
+    with world.connect() as c:
+        cands = dlv.candidates(c, "drug:dev_code:g9")
+    assert cands and cands[0]["source"] == "earlier" and cands[0]["source_text"] == "别名里有这个写法"
+    assert not any(w in cands[0]["source_text"] + cands[0]["why"] for w in ("撤回", "连到过", "对上过", "原来"))
+    assert all(not any(w in t for w in ("撤回", "连到过", "对上过", "原来")) for t in dlv.SOURCE_TEXT.values())

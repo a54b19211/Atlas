@@ -13,7 +13,8 @@ from core_engine.objects import normalize_name
 
 SQL_TIMEOUT = "30s"
 MAX_CANDIDATES = 5
-SOURCE_TEXT = {"exact": "整名相同", "stripped": "去盐后相同", "earlier": "原来对上过（撤回前）", "dose_stripped": "去掉剂量后相同", "dev_code": "研发代号", "alias": "别名"}
+# 只说它怎么成了候选，不透露程序以前连过没有（候选不带推荐）；earlier 的显示文字按实际依据现算，见 _basis
+SOURCE_TEXT = {"exact": "整名相同", "stripped": "去盐后相同", "earlier": "名字相近", "dose_stripped": "去掉剂量后相同", "dev_code": "编号相同", "alias": "别名里有这个写法"}
 ORDER = ("exact", "stripped", "earlier", "dose_stripped", "dev_code", "alias")
 _CACHE: dict[str, dict] = {}
 
@@ -93,17 +94,49 @@ def _from_identity(value: dict) -> list[dict]:
     return out
 
 
-def card(conn, anchor: str, ver: dict, matched: str | None = None) -> dict | None:
+def _spans(spelling: str) -> list[str]:
+    """写法（normalize 后）的连续 1–4 个词，长的在前，≤30 个。"""
+    w = normalize_name(spelling or "").split()
+    out = [" ".join(w[i:i + k]) for k in (4, 3, 2, 1) for i in range(len(w) - k + 1)]
+    return [x for x in dict.fromkeys(out) if len(x) >= 3][:30]
+
+
+_ALIAS_SQL = {
+    "skeleton": ("SELECT alias_norm FROM atlas_skel_aliases WHERE version_id = :v AND node_id = :i AND alias_norm = ANY(:s) ORDER BY length(alias_norm) DESC LIMIT 1", "skel"),
+    "chembl": ("SELECT name_norm FROM atlas_chembl_names WHERE version_id = :v AND chembl_id = :i AND name_norm = ANY(:s) ORDER BY length(name_norm) DESC LIMIT 1", "chembl"),
+    "ncit": ("SELECT name_norm FROM atlas_ncit_names WHERE version_id = :v AND code = :i AND name_norm = ANY(:s) ORDER BY length(name_norm) DESC LIMIT 1", "ncit"),
+}
+
+
+def _spelling_alias(conn, kind: str, ref: str, ver: dict, spans: list[str]) -> str | None:
+    """写法里整词出现的、这个药的别名（最长的一个，没有返回 None）。"""
+    q = _ALIAS_SQL.get(kind)
+    if not spans or not q or not ver[q[1]]:
+        return None
+    return conn.execute(text(q[0]), {"v": ver[q[1]], "i": ref, "s": spans}).scalar()
+
+
+def _ncit_definition(conn, name: str, ver: dict) -> str:
+    """NCI 里同名概念的定义（name_norm 索引，单条，前 200 字）。"""
+    if not ver["ncit"] or not name:
+        return ""
+    return conn.execute(text("SELECT left(c.definition, 200) FROM atlas_ncit_names n JOIN atlas_ncit_concepts c ON c.version_id = n.version_id AND c.code = n.code "
+                             "WHERE n.version_id = :v AND n.name_norm = :n AND c.definition <> '' LIMIT 1"), {"v": ver["ncit"], "n": normalize_name(name)}).scalar() or ""
+
+
+def card(conn, anchor: str, ver: dict, matched: str | None = None, spelling: str | None = None) -> dict | None:
     """候选卡：正名、别名（≤6，对上的那个放最前并记在 matched_alias）、药的类型、靶点（≤5）、编号、原研公司（有才有）。
     不取底图的“病”（药—病线不等于这个药治什么病）。找不到这个节点，或除名字外什么都没有，返回 None（没依据，不当候选）。"""
     kind, _, ref = anchor.partition(":")
-    c = {"name": None, "aliases": [], "matched_alias": None, "type": None, "ids": {}, "targets": [], "definition": ""}
+    c = {"name": None, "aliases": [], "matched_alias": None, "type": None, "ids": {}, "targets": [], "definition": "", "definition_source": ""}
+    props = {}
     if kind == "skeleton" and ver["skel"]:
         n = conn.execute(text("SELECT name, xrefs, node_type, props FROM atlas_skel_nodes WHERE version_id = :v AND node_id = :i AND kind = 'drug'"), {"v": ver["skel"], "i": ref}).first()
         if not n:
             return None
         c["name"], x = n[0] or ref, n[1] or {}
         c["type"] = n[2] if n[2] and n[2] != "Unknown" else None
+        props = n[3] or {}
         c["originator"] = next((str(v) for k, v in (n[3] or {}).items() if k in ("originator", "originator_company") and v), None)
         c["ids"] = {"node": ref, **{k: x[k] for k in ("source_ids", "chemical_abstracts_service_number") if x.get(k)}}
         c["aliases"] = [r[0] for r in conn.execute(text("SELECT alias FROM atlas_skel_aliases WHERE version_id = :v AND node_id = :i ORDER BY alias LIMIT 6"), {"v": ver["skel"], "i": ref})]
@@ -130,16 +163,28 @@ def card(conn, anchor: str, ver: dict, matched: str | None = None) -> dict | Non
         c["name"], c["ids"] = n[0], {"object": ref}
     else:
         return None
+    # 定义：UMLS 定义 → NCI 同名概念 → 底图自己的摘要；都没有就空（前端写“这一项没有资料”）
+    if c["definition"]:
+        c["definition_source"] = "NCI"
+    elif str(props.get("mrdef") or "").strip():
+        c["definition"], c["definition_source"] = str(props["mrdef"]).strip()[:200], "UMLS"
+    elif c["name"]:
+        d = _ncit_definition(conn, c["name"], ver)
+        if d:
+            c["definition"], c["definition_source"] = d, "NCI"
+        elif str(props.get("description") or "").strip():
+            c["definition"], c["definition_source"] = str(props["description"]).strip()[:200], "底图摘要"
     if not c["name"] or not (c["ids"] or c["targets"] or c["definition"]):
         return None
-    if matched:  # 写法对上的是哪一个名字：放最前，前端标亮
+    if not matched and spelling:  # 来源没给对上的名字：补找写法里整词出现的别名
+        matched = _spelling_alias(conn, kind, ref, ver, _spans(spelling))
+    if matched:  # 写法对上的是哪一个名字：放最前，前端标亮；别名只留 6 个时也不丢它
         hit = next((a for a in c["aliases"] if normalize_name(a) == matched), None)
         if hit is None and normalize_name(c["name"]) != matched:
             hit = matched
-            c["aliases"] = [hit, *c["aliases"]][:6]
         c["matched_alias"] = hit
-        if hit in c["aliases"]:
-            c["aliases"] = [hit, *[a for a in c["aliases"] if a != hit]]
+        if hit:
+            c["aliases"] = [hit, *[a for a in c["aliases"] if a != hit]][:6]
     if not c.get("originator"):
         c.pop("originator", None)
     return c
@@ -155,16 +200,30 @@ def _gate_ok(name: str) -> bool:
         return True
 
 
+def _basis(source: str, name: str, cd: dict) -> str:
+    """显示用的来源：earlier（身份说法里留下的）按实际依据现算，不提“原来连过”；其余原样。"""
+    if source != "earlier":
+        return source
+    if normalize_name(name) == normalize_name(cd["name"]):
+        return "exact"
+    from disambiguation import name_gate
+
+    st = normalize_name(name_gate.dose_stripped(name) or "")
+    if st and (st == normalize_name(cd["name"]) or st in {normalize_name(x) for x in cd.get("aliases") or []}):
+        return "dose_stripped"
+    return "alias" if cd.get("matched_alias") else "earlier"
+
+
 def _why(source: str, name: str, matched: str | None, cd: dict) -> str:
     """为什么成了候选，一句话（给人看的）。"""
     m = cd.get("matched_alias") or matched or ""
     return {
         "exact": f"写法和它的名字「{m or cd['name']}」相同",
         "stripped": "去掉盐和剂型后，写法和它的名字相同",
-        "earlier": "这个写法原来被自动连到过它，后来整层撤回了",
+        "earlier": "写法和它的名字或别名相近",
         "dose_stripped": f"去掉剂量后「{m}」和它的名字或别名相同",
-        "dev_code": f"研发代号「{name}」和它的编号或别名相同",
-        "alias": f"写法和它的别名「{m}」相同",
+        "dev_code": f"写法里的编号「{name}」和它的编号或别名相同",
+        "alias": f"写法里有它的别名「{m}」",
     }[source]
 
 
@@ -204,11 +263,12 @@ def candidates(conn, object_id: str, name: str | None = None) -> list[dict]:
     for anchor, (rank, source, matched) in sorted(found.items(), key=lambda kv: (kv[1][0], kind_rank.get(kv[0].partition(":")[0], 9), kv[0])):
         if anchor == f"object:{object_id}":
             continue
-        cd = card(conn, anchor, ver, matched)
+        cd = card(conn, anchor, ver, matched, name)
         if not cd or not _gate_ok(cd["name"]) or normalize_name(cd["name"]) in seen:
             continue
         seen.add(normalize_name(cd["name"]))
-        out.append({"anchor": anchor, "name": cd["name"], "source": source, "source_text": SOURCE_TEXT[source], "why": _why(source, name, matched, cd), "card": cd})
+        shown = _basis(source, name, cd)  # 内部 source 不变（别处按它判理由），显示的文字按依据走
+        out.append({"anchor": anchor, "name": cd["name"], "source": source, "source_text": SOURCE_TEXT[shown], "why": _why(shown, name, matched, cd), "card": cd})
         if len(out) >= MAX_CANDIDATES:
             break
     for i, c in enumerate(out, 1):
