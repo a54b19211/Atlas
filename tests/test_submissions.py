@@ -16,6 +16,7 @@ from core_engine import submissions as S
 
 V066 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V066__review_submissions_labels.sql"
 V067 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V067__review_evidence_reasons.sql"
+V071 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V071__review_page_redesign.sql"
 V068 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V068__review_assignments.sql"
 A, B = "drug:dev_code:A", "drug:dev_code:B"
 ORG = "org:registry_name:alpha pharma"
@@ -37,6 +38,9 @@ def world(engine):  # noqa: F811
         c.exec_driver_sql(V066.read_text(encoding="utf-8"))
         c.exec_driver_sql(V067.read_text(encoding="utf-8"))
         c.exec_driver_sql(V068.read_text(encoding="utf-8"))
+        c.exec_driver_sql(V071.read_text(encoding="utf-8"))
+        # V070（M69 第二段）才放宽 choice 约束；这里先在测试库里放宽，才能测“依据不够”
+        c.exec_driver_sql("ALTER TABLE judgment_submissions DROP CONSTRAINT IF EXISTS judgment_submissions_choice_check; ALTER TABLE judgment_submissions ADD CONSTRAINT judgment_submissions_choice_check CHECK (choice IN ('unsure','not_drug','none_of_these','insufficient'))")
         obj(c, ORG, "org", "Alpha Pharma")
         c.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, needs_review) VALUES ('alpha pharma', 'Alpha Pharma', 'CN', 'model', TRUE)"))
         for d in "AB":
@@ -130,7 +134,7 @@ def test_approve_with_stale_expect_claim_id_is_409_and_stays_pending(world):
 def test_country_submission_and_reject_writes_nothing(world):
     assign(world, "u111aaa", "country", ORG, None)
     sid = S.submit(kind="country", payload={"org_id": ORG, "country": "CN", "note": "n"}, object_id=ORG, other_id=None, submitter="u111aaa",
-                   group_id="g1", note="n", expect_claim_id=None, engine=world)["id"]
+                   group_id="g1", note="n", expect_claim_id=None, reason_code="registered_cn", engine=world)["id"]
     before = n_claims(world)
     assert S.reject(sid, decided_by="u9teach", reason="证据不足", engine=world)["status"] == "rejected"
     assert n_claims(world) == before
@@ -141,7 +145,7 @@ def test_country_submission_and_reject_writes_nothing(world):
     with world.begin() as c:
         c.execute(text("DELETE FROM judgment_submissions WHERE id = :i"), {"i": sid})
     S.approve(S.submit(kind="country", payload={"org_id": ORG, "country": "CN", "note": "n"}, object_id=None, other_id=None, submitter="u111aaa",
-                       group_id="g1", note="n", expect_claim_id=None, engine=world)["id"], decided_by="u9teach", engine=world)
+                       group_id="g1", note="n", expect_claim_id=None, reason_code="registered_cn", engine=world)["id"], decided_by="u9teach", engine=world)
     assert n_claims(world, "org.country") == 1
 
 

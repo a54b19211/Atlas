@@ -14,11 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from core_engine import companies as co
 from core_engine import drug_link_view as dlv
 from core_engine import evidence as ev
+from core_engine import evidence_panels as EP
 from core_engine import judgments
 
 SQL_TIMEOUT = "30s"
 KINDS = ("country", "same_drug", "same_company", "drug_link")
-DRUG_LINK_CHOICES = (None, "unsure", "not_drug", "none_of_these")  # 认药：认到某个候选（空）、拿不准、这不是药名、都不是；后三种只记意见，不写说法
+DRUG_LINK_CHOICES = (None, "unsure", "not_drug", "none_of_these", "insufficient")  # 认药：认到某个候选（空）、拿不准、这不是药名、都不是；后三种只记意见，不写说法
 KIND_FN = {"drug_link": "link_drug"}  # 学生提交的种类名到判断函数表里的名字
 KNOWN_CSV = Path("/data/dumps-zk/zk_legacy-entity_merge_log-人工-M68第一批标准答案-20261202.csv")
 REASONS_JSON = Path(__file__).resolve().parents[1] / "config" / "review_reasons.json"
@@ -113,7 +114,7 @@ def assigned(*, task: str, assignee: str, engine=None) -> dict:
 
 def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | None, submitter: str, group_id: str, note: str,
            expect_claim_id: int | None, choice: str | None = None, reason_code: str | None = None, seconds: int | None = None,
-           engine=None) -> dict:
+           source_opened: list | None = None, pick_shown: bool = False, disagree_note: str | None = None, engine=None) -> dict:
     """建一条待老师过的提交。不写说法。同对象同类已有待过的返回 409。"""
     if kind not in KINDS:
         raise ReviewError(400, "bad_kind", "没有这种判断")
@@ -124,7 +125,7 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
     if kind == "drug_link":
         if choice not in DRUG_LINK_CHOICES:
             raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
-    elif choice not in (None, "unsure", "not_drug") or (choice == "not_drug" and kind != "same_drug"):
+    elif choice not in (None, "unsure", "not_drug", "insufficient") or (choice == "not_drug" and kind != "same_drug"):
         raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
     if kind == "drug_link":
         if choice is None:
@@ -137,6 +138,11 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
                 raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
         else:
             reason_code = None
+    elif kind == "country" and choice is None:  # 改版：判国别要选“凭哪一条”
+        if reason_code not in {r["code"] for r in reasons().get("country_basis", [])}:
+            raise ReviewError(422, "reason_required", "判国别要从“凭哪一条”里选一条")
+        if reason_code == "other" and len((note or "").strip()) < reasons().get("other_note_min", 6):
+            raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
     elif choice is None and payload.get("verdict") == "same" and kind in ("same_drug", "same_company"):
         cfg = reasons()
         if reason_code not in {r["code"] for r in cfg["same_reasons"]}:
@@ -168,6 +174,10 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
                 raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
         if kind != "drug_link" and reason_code == "case_space_hyphen" and (len(sides) < 2 or not sides[0]["name"] or squash(sides[0]["name"]) != squash(sides[1]["name"])):
             raise ReviewError(422, "reason_mismatch", "这两个写法去掉大小写、空格、连字符后并不相同，不能选“只差大小写、空格、连字符”")
+        pick = EP.program_pick(conn, kind, obj, oth)  # 初判由后端算，不信前端；人选完才显示，不一致必须写说明
+        dif = EP.differs(kind, pick, payload.get("country") if choice is None else None)
+        if dif and len((disagree_note or "").strip()) < reasons().get("other_note_min", 6):
+            raise ReviewError(422, "disagree_required", "和程序初判不一致，必须写一句说明（会标给老师）")
         if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='judgment' AND item_key=:k AND assignee=:a"),
                             {"k": judgment_key(kind, obj, oth), "a": submitter}).first():
             raise ReviewError(409, "not_assigned", "这一条没有分给你")
@@ -176,9 +186,12 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
             _timeout(conn)
             sid = conn.execute(text(
                 "INSERT INTO judgment_submissions (kind, payload, object_id, other_id, submitter, group_id, note, expect_claim_id, "
-                "choice, reason_code, seconds) VALUES (:k, CAST(:p AS jsonb), :o, :t, :s, :g, :n, :e, :c, :r, :x) RETURNING id"),
+                "choice, reason_code, seconds, source_opened, program_pick, program_pick_shown, disagree_note) VALUES (:k, CAST(:p AS jsonb), :o, :t, :s, :g, :n, :e, :c, :r, :x, "
+                "CAST(:so AS jsonb), :pp, :ps, :dn) RETURNING id"),
                 {"k": kind, "p": json.dumps(payload, ensure_ascii=False), "o": obj, "t": oth, "s": submitter, "g": group_id,
-                 "n": note, "e": expect_claim_id, "c": choice, "r": reason_code, "x": seconds}).scalar_one()
+                 "n": note, "e": expect_claim_id, "c": choice, "r": reason_code, "x": seconds,
+                 "so": json.dumps([str(u)[:500] for u in (source_opened or [])[:30]], ensure_ascii=False),
+                 "pp": pick["pick"] if pick else None, "ps": bool(pick_shown), "dn": (disagree_note or "").strip() or None}).scalar_one()
     except IntegrityError:
         raise ReviewError(409, "pending_exists", "已有人提交，等老师看") from None
     return {"id": sid, "status": "pending_teacher"}
@@ -192,7 +205,7 @@ def _sub_row(r) -> dict:
 
 
 SUB_COLS = ("id, kind, object_id, other_id, submitter, group_id, submitted_at, status, note, decided_by, decided_at, reject_reason, "
-            "judgment_id, expect_claim_id, payload, choice, reason_code, seconds")
+            "judgment_id, expect_claim_id, payload, choice, reason_code, seconds, source_opened, program_pick, program_pick_shown, disagree_note")
 
 
 def list_submissions(*, group_id: str | None, submitter: str | None, status: str | None, limit: int = 500, engine=None) -> dict:

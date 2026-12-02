@@ -38,9 +38,12 @@ class SubmitIn(BaseModel):
     group_id: str = Field(pattern=ACCOUNT)
     note: str = Field(min_length=1, max_length=500)
     expect_claim_id: int | None = None
-    choice: str | None = Field(None, pattern="^(unsure|not_drug|none_of_these)$")  # 空＝是/不是；这两个只记意见，不写说法
+    choice: str | None = Field(None, pattern="^(unsure|not_drug|none_of_these|insufficient)$")  # 空＝是/不是；这两个只记意见，不写说法
     reason_code: str | None = Field(None, max_length=40)
     seconds: int | None = Field(None, ge=0, le=86400)
+    source_opened: list[str] = Field(default_factory=list, max_length=30)  # 点开过的出处网址
+    pick_shown: bool = False  # 人选完后看到了程序初判
+    disagree_note: str | None = Field(None, max_length=500)  # 和初判不一致时的说明
 
 
 class ApproveIn(BaseModel):
@@ -91,7 +94,8 @@ def submit(body: SubmitIn, _: str = Depends(require_admin)):
         raise HTTPException(422, "payload 不合格：" + "; ".join(f"{'.'.join(map(str, e['loc']))} {e['type']}" for e in exc.errors())) from None
     return _run(S.submit, kind=body.kind, payload=payload, object_id=body.object_id, other_id=body.other_id, submitter=body.submitter,
                 group_id=body.group_id, note=body.note, expect_claim_id=body.expect_claim_id,
-                choice=body.choice, reason_code=body.reason_code, seconds=body.seconds)
+                choice=body.choice, reason_code=body.reason_code, seconds=body.seconds,
+                source_opened=body.source_opened, pick_shown=body.pick_shown, disagree_note=body.disagree_note)
 
 
 @subs.get("")
@@ -144,6 +148,24 @@ def claim(body: ClaimIn, _: str = Depends(require_admin)):
 @assign.get("")
 def assigned(task: str = Query(pattern="^(judgment|label)$"), assignee: str = Query(pattern=ACCOUNT)):
     return _run(S.assigned, task=task, assignee=assignee)
+
+
+@evidence.get("/panel")
+def panel_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
+             b: str | None = Query(None, min_length=3, max_length=300)):
+    """判之前的依据面板（不含程序初判）。第一步只有国别；其他类别返回 unsupported。内网读口。"""
+    from core_engine import evidence_panels as P
+
+    return _run(P.panel, kind=kind, a=a, b=b)
+
+
+@evidence.get("/initial")
+def initial_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
+               b: str | None = Query(None, min_length=3, max_length=300), answer: str | None = Query(None, max_length=2)):
+    """程序初判：人选完才取；answer 是人选的国家代码，回里带 differs。内网读口。"""
+    from core_engine import evidence_panels as P
+
+    return _run(P.initial, kind=kind, a=a, b=b, answer=answer)
 
 
 @evidence.get("/reasons")
