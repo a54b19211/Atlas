@@ -35,6 +35,7 @@ def world(engine):  # noqa: F811
             c.execute(text("INSERT INTO atlas_skel_nodes (version_id, node_id, kind, id_scheme, id_value, name, symbol, xrefs) VALUES (1, :n, :k, :s, :v, :nm, :sy, CAST(:x AS jsonb))"),
                       {"n": nid, "k": k, "s": sch, "v": val, "nm": nm, "sy": nm if k == "gene" else None, "x": json.dumps({"source_ids": ["DB00996"]} if k == "drug" else {})})
         c.execute(text("INSERT INTO atlas_skel_aliases (version_id, node_id, alias_norm, alias, alias_kind) VALUES (1, 'CHEMBL940', 'gabapentin', 'gabapentin', 'name')"))
+        c.execute(text("UPDATE atlas_skel_nodes SET node_type = 'Small molecule' WHERE node_id = 'CHEMBL940'"))
         for no, kind, dst in ((1, "drug_gene", "GENE1"), (2, "drug_disease", "DIS1")):
             c.execute(text("INSERT INTO atlas_skel_edges (version_id, edge_no, edge_kind, src_id, dst_id) VALUES (1, :n, :k, 'CHEMBL940', :d)"), {"n": no, "k": kind, "d": dst})
         obj(c, ORG, "org", "Alpha Pharma")
@@ -72,7 +73,12 @@ def test_candidates_come_with_source_and_card(world):
     assert v["ok"] and len(v["candidates"]) == 1
     cand = v["candidates"][0]
     assert cand["anchor"] == "skeleton:CHEMBL940" and cand["source"] == "dose_stripped" and cand["source_text"] == "去掉剂量后相同"
-    assert cand["card"]["targets"] == ["CACNA2D1"] and cand["card"]["diseases"] == ["neuropathic pain"] and cand["card"]["ids"]["node"] == "CHEMBL940"
+    card = cand["card"]
+    assert card["targets"] == ["CACNA2D1"] and card["ids"]["node"] == "CHEMBL940"
+    assert "diseases" not in card  # 底图的药—病线不等于这个药治什么病，不给人看
+    assert card["type"] == "Small molecule" and card["matched_alias"] == "gabapentin" and card["aliases"][0] == "gabapentin"  # 对上的那个别名放最前
+    assert "originator" not in card  # 没有这项数据就没有这一行
+    assert "去掉剂量后" in cand["why"] and "gabapentin" in cand["why"]
     assert v["spelling_side"]["trials_n"] == 1
 
 

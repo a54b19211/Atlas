@@ -39,17 +39,17 @@ def lookup_names(conn, norms: list[str], ver: dict) -> list[dict]:
         for r in conn.execute(text(
                 "SELECT a.node_id, n.name, a.alias_norm FROM atlas_skel_aliases a JOIN atlas_skel_nodes n ON n.version_id = a.version_id AND n.node_id = a.node_id "
                 "WHERE a.version_id = :v AND a.alias_norm = ANY(:n) AND n.kind = 'drug' LIMIT 40"), {"v": ver["skel"], "n": norms}):
-            out.append({"anchor": f"skeleton:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias"})
+            out.append({"anchor": f"skeleton:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias", "norm": r[2]})
     if ver["chembl"]:
         for r in conn.execute(text(
                 "SELECT c.chembl_id, m.pref_name, c.name_norm FROM atlas_chembl_names c LEFT JOIN atlas_chembl_molecules m ON m.version_id = c.version_id AND m.chembl_id = c.chembl_id "
                 "WHERE c.version_id = :v AND c.name_norm = ANY(:n) LIMIT 40"), {"v": ver["chembl"], "n": norms}):
-            out.append({"anchor": f"chembl:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias"})
+            out.append({"anchor": f"chembl:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias", "norm": r[2]})
     if ver["ncit"]:
         for r in conn.execute(text(
                 "SELECT n.code, c.name, n.name_norm FROM atlas_ncit_names n LEFT JOIN atlas_ncit_concepts c ON c.version_id = n.version_id AND c.code = n.code "
                 "WHERE n.version_id = :v AND n.name_norm = ANY(:n) LIMIT 40"), {"v": ver["ncit"], "n": norms}):
-            out.append({"anchor": f"ncit:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias"})
+            out.append({"anchor": f"ncit:{r[0]}", "name": r[1] or r[0], "via": "name" if normalize_name(r[1] or "") == r[2] else "alias", "norm": r[2]})
     return out
 
 
@@ -93,34 +93,35 @@ def _from_identity(value: dict) -> list[dict]:
     return out
 
 
-def card(conn, anchor: str, ver: dict) -> dict | None:
-    """候选卡：名字、别名（≤6）、编号、靶点（≤5）、病（≤3）、定义。找不到这个节点，或除名字外什么都没有，返回 None（没依据，不当候选）。"""
+def card(conn, anchor: str, ver: dict, matched: str | None = None) -> dict | None:
+    """候选卡：正名、别名（≤6，对上的那个放最前并记在 matched_alias）、药的类型、靶点（≤5）、编号、原研公司（有才有）。
+    不取底图的“病”（药—病线不等于这个药治什么病）。找不到这个节点，或除名字外什么都没有，返回 None（没依据，不当候选）。"""
     kind, _, ref = anchor.partition(":")
-    c = {"name": None, "aliases": [], "ids": {}, "targets": [], "diseases": [], "definition": ""}
+    c = {"name": None, "aliases": [], "matched_alias": None, "type": None, "ids": {}, "targets": [], "definition": ""}
     if kind == "skeleton" and ver["skel"]:
-        n = conn.execute(text("SELECT name, xrefs FROM atlas_skel_nodes WHERE version_id = :v AND node_id = :i AND kind = 'drug'"), {"v": ver["skel"], "i": ref}).first()
+        n = conn.execute(text("SELECT name, xrefs, node_type, props FROM atlas_skel_nodes WHERE version_id = :v AND node_id = :i AND kind = 'drug'"), {"v": ver["skel"], "i": ref}).first()
         if not n:
             return None
         c["name"], x = n[0] or ref, n[1] or {}
+        c["type"] = n[2] if n[2] and n[2] != "Unknown" else None
+        c["originator"] = next((str(v) for k, v in (n[3] or {}).items() if k in ("originator", "originator_company") and v), None)
         c["ids"] = {"node": ref, **{k: x[k] for k in ("source_ids", "chemical_abstracts_service_number") if x.get(k)}}
         c["aliases"] = [r[0] for r in conn.execute(text("SELECT alias FROM atlas_skel_aliases WHERE version_id = :v AND node_id = :i ORDER BY alias LIMIT 6"), {"v": ver["skel"], "i": ref})]
         c["targets"] = [r[0] for r in conn.execute(text(
             "SELECT coalesce(g.symbol, g.name) FROM atlas_skel_edges e JOIN atlas_skel_nodes g ON g.version_id = e.version_id AND g.node_id = e.dst_id "
             "WHERE e.version_id = :v AND e.edge_kind = 'drug_gene' AND e.src_id = :i LIMIT 5"), {"v": ver["skel"], "i": ref})]
-        c["diseases"] = [r[0] for r in conn.execute(text(
-            "SELECT d.name FROM atlas_skel_edges e JOIN atlas_skel_nodes d ON d.version_id = e.version_id AND d.node_id = e.dst_id "
-            "WHERE e.version_id = :v AND e.edge_kind = 'drug_disease' AND e.src_id = :i AND d.name IS NOT NULL LIMIT 3"), {"v": ver["skel"], "i": ref})]
     elif kind == "ncit" and ver["ncit"]:
-        n = conn.execute(text("SELECT name, left(definition, 200) FROM atlas_ncit_concepts WHERE version_id = :v AND code = :i"), {"v": ver["ncit"], "i": ref}).first()
+        n = conn.execute(text("SELECT name, left(definition, 200), semantic_types FROM atlas_ncit_concepts WHERE version_id = :v AND code = :i"), {"v": ver["ncit"], "i": ref}).first()
         if not n:
             return None
         c["name"], c["definition"], c["ids"] = n[0] or ref, n[1] or "", {"ncit": ref}
+        c["type"] = "、".join(str(t) for t in (n[2] or [])[:2]) or None
         c["aliases"] = [r[0] for r in conn.execute(text("SELECT name_norm FROM atlas_ncit_names WHERE version_id = :v AND code = :i ORDER BY name_norm LIMIT 6"), {"v": ver["ncit"], "i": ref})]
     elif kind == "chembl" and ver["chembl"]:
         n = conn.execute(text("SELECT pref_name, molecule_type FROM atlas_chembl_molecules WHERE version_id = :v AND chembl_id = :i"), {"v": ver["chembl"], "i": ref}).first()
         if not n:
             return None
-        c["name"], c["ids"] = n[0] or ref, {"chembl": ref, **({"type": n[1]} if n[1] else {})}
+        c["name"], c["ids"], c["type"] = n[0] or ref, {"chembl": ref}, n[1] or None
         c["aliases"] = [r[0] for r in conn.execute(text("SELECT name_norm FROM atlas_chembl_names WHERE version_id = :v AND chembl_id = :i ORDER BY name_norm LIMIT 6"), {"v": ver["chembl"], "i": ref})]
     elif kind == "object":
         n = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id = :i AND kind = 'drug'"), {"i": ref}).first()
@@ -129,8 +130,18 @@ def card(conn, anchor: str, ver: dict) -> dict | None:
         c["name"], c["ids"] = n[0], {"object": ref}
     else:
         return None
-    if not c["name"] or not (c["ids"] or c["targets"] or c["diseases"] or c["definition"]):
+    if not c["name"] or not (c["ids"] or c["targets"] or c["definition"]):
         return None
+    if matched:  # 写法对上的是哪一个名字：放最前，前端标亮
+        hit = next((a for a in c["aliases"] if normalize_name(a) == matched), None)
+        if hit is None and normalize_name(c["name"]) != matched:
+            hit = matched
+            c["aliases"] = [hit, *c["aliases"]][:6]
+        c["matched_alias"] = hit
+        if hit in c["aliases"]:
+            c["aliases"] = [hit, *[a for a in c["aliases"] if a != hit]]
+    if not c.get("originator"):
+        c.pop("originator", None)
     return c
 
 
@@ -144,6 +155,19 @@ def _gate_ok(name: str) -> bool:
         return True
 
 
+def _why(source: str, name: str, matched: str | None, cd: dict) -> str:
+    """为什么成了候选，一句话（给人看的）。"""
+    m = cd.get("matched_alias") or matched or ""
+    return {
+        "exact": f"写法和它的名字「{m or cd['name']}」相同",
+        "stripped": "去掉盐和剂型后，写法和它的名字相同",
+        "earlier": "这个写法原来被自动连到过它，后来整层撤回了",
+        "dose_stripped": f"去掉剂量后「{m}」和它的名字或别名相同",
+        "dev_code": f"研发代号「{name}」和它的编号或别名相同",
+        "alias": f"写法和它的别名「{m}」相同",
+    }[source]
+
+
 def candidates(conn, object_id: str, name: str | None = None) -> list[dict]:
     """一个写法（代表对象）的候选，最多 5 个：{cid, anchor, name, source, source_text, card}。"""
     from core_engine import drug_identity as di
@@ -155,36 +179,36 @@ def candidates(conn, object_id: str, name: str | None = None) -> list[dict]:
     if name is None:
         name = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id = :o"), {"o": object_id}).scalar() or ""
     row = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id = :o AND predicate = 'drug.identity' ORDER BY claim_id DESC LIMIT 1"), {"o": object_id}).first()
-    found: dict[str, tuple[int, str]] = {}  # anchor -> (排序, 来源)
+    found: dict[str, tuple[int, str, str | None]] = {}  # anchor -> (排序, 来源, 对上的名字)
 
-    def keep(anchor, source):
+    def keep(anchor, source, matched=None):
         rank = ORDER.index(source)
         if anchor not in found or rank < found[anchor][0]:
-            found[anchor] = (rank, source)
+            found[anchor] = (rank, source, matched)
 
     for h in _from_identity((row[0] if row else None) or {}):
         keep(h["anchor"], "stripped" if h["via"] == "stripped" else "earlier")
     own = normalize_name(name)
     for h in lookup_names(conn, [own], ver):
-        keep(h["anchor"], "exact" if h["via"] == "name" else "alias")
+        keep(h["anchor"], "exact" if h["via"] == "name" else "alias", h["norm"])
     stripped = name_gate.dose_stripped(name)
     if stripped:
         for h in lookup_names(conn, [normalize_name(stripped)], ver):
-            keep(h["anchor"], "dose_stripped" if h["via"] == "name" else "alias")
+            keep(h["anchor"], "dose_stripped" if h["via"] == "name" else "alias", h["norm"])
     if di.code_like(name) or dev_code(name):
         code = dev_code(name) or "".join(ch for ch in name.upper() if ch.isalnum())
         for h in lookup_compact(conn, code.lower(), ver) + lookup_compact(conn, code, ver):
             keep(h["anchor"], "dev_code")
     out, seen = [], set()
     kind_rank = {"skeleton": 0, "object": 1, "chembl": 2, "ncit": 3}  # 同一个名字在几个库里都有：底图节点优先，别的不重复列
-    for anchor, (rank, source) in sorted(found.items(), key=lambda kv: (kv[1][0], kind_rank.get(kv[0].partition(":")[0], 9), kv[0])):
+    for anchor, (rank, source, matched) in sorted(found.items(), key=lambda kv: (kv[1][0], kind_rank.get(kv[0].partition(":")[0], 9), kv[0])):
         if anchor == f"object:{object_id}":
             continue
-        cd = card(conn, anchor, ver)
+        cd = card(conn, anchor, ver, matched)
         if not cd or not _gate_ok(cd["name"]) or normalize_name(cd["name"]) in seen:
             continue
         seen.add(normalize_name(cd["name"]))
-        out.append({"anchor": anchor, "name": cd["name"], "source": source, "source_text": SOURCE_TEXT[source], "card": cd})
+        out.append({"anchor": anchor, "name": cd["name"], "source": source, "source_text": SOURCE_TEXT[source], "why": _why(source, name, matched, cd), "card": cd})
         if len(out) >= MAX_CANDIDATES:
             break
     for i, c in enumerate(out, 1):
