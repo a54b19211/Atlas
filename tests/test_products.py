@@ -173,9 +173,10 @@ def src(plan):
 
 def test_profile_five_outputs_and_roles_in_separate_rows(src):
     got = F.product_profile("product:approval_cn:国药准字H10910081", src=src)
-    assert got["function"] == "产品.档案" and got["version"] == "4"
-    # 产品靠批准文号认准了：状态“正常”，成分缺关联另起一句
-    assert got["status"]["text"] == "正常" and got["status"]["note"] == "其中 1 个成分缺关联（候选待人核）"
+    assert got["function"] == "产品.档案" and got["version"] == "5"
+    # 分块报状态：产品已认准；成分有候选待人核；公司没认准——有缺口就不报整页“正常”
+    assert got["status_blocks"] == {"产品": "产品已认准", "成分": "1 个有候选、待人核", "公司": "公司没认准"}
+    assert got["status"]["text"] != "正常"
     assert got["total"]["缺关联的成分"] == 1
     assert got["statement"] == "按今天算；只含目录集这一条原件；公司还没认准。" and "公开药物库编号" in got["statement_detail"]
     holders = [r for r in got["rows"] if r["section"] == "上市许可持有人"]
@@ -203,7 +204,7 @@ def test_profile_five_outputs_and_roles_in_separate_rows(src):
 
 def test_profile_brand_counterexample_flags_missing_link_and_clue(src):
     got = F.product_profile("product:approval_cn:H20180049", src=src)
-    assert got["status"]["text"] == "正常" and "1 个成分缺关联" in got["status"]["note"]
+    assert got["status"]["text"] != "正常" and got["status_blocks"]["成分"] == "1 个有候选、待人核"
     assert {s["name"]: s["value"] for d in got["slots"] for s in d["slots"]}["一致性评价"] == "未知"  # 进口原研药品：原件没写
     [ing] = [r for r in got["rows"] if r["section"] == "成分"]
     assert ing["link"] == "缺关联" and ing["candidates"][0]["ref"] == "drug:name:olaparib"
@@ -269,3 +270,4 @@ def test_same_name_company_object_is_only_a_candidate(plan):
     assert holder["same_name_orgs"] == [{"ref": "org:cn_name:山东新华制药股份有限公司", "name": "山东新华制药股份有限公司", "note": "同名公司对象（候选，待人核）"}]
     assert holder["company"] == "公司未认准" and holder["origin"] == "官方栏目原样" and "ref" not in holder
     assert maker["same_name_orgs"] == []
+    assert got["status_blocks"]["公司"] == "公司没认准（有同名候选）"

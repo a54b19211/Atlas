@@ -15,7 +15,7 @@ from sqlalchemy import text
 from core_engine import products as P
 from core_engine import provenance
 
-VERSION = {"产品.档案": "4", "成分.产品列表": "3"}
+VERSION = {"产品.档案": "5", "成分.产品列表": "3"}
 STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认准", "ambiguous": "撞到多个候选请选"}
 NOT_OPEN = "这个历史口径还没开放"
 CATALOG_FULLY_LOADED = False  # 目录集整批进对象册（阶段 2）以后改成 True，成分.产品列表 才可能报“正常”
@@ -245,8 +245,16 @@ def product_profile(ref: str, business_date: str | None = None, known_date: str 
     total = {"清单行数": len(rows), "成分": len(ing), "已连上的成分（不重复的药对象）": len({r["ref"] for r in ing if r.get("ref")}),
              "缺关联的成分": len(missing), "上市许可持有人": len({r["text"] for r in rows if r["section"] == "上市许可持有人"}),
              "生产企业": len({r["text"] for r in rows if r["section"] == "生产企业"})}
-    # 产品靠批准文号认的，身份确定：状态就是“正常”；成分缺关联只在清单行、合计里说，状态旁另起一句
-    status = _status("ok", f"其中 {len(missing)} 个成分缺关联（候选待人核）" if missing else "")
+    # 分块报状态（产品 12-03）：产品靠批准文号认准；成分、公司各报各的；有缺口就不报整页“正常”
+    with_cand = [r for r in missing if r.get("candidates")]
+    comp = [r for r in rows if r["section"] in ("上市许可持有人", "生产企业")]
+    blocks = {"产品": "产品已认准",
+              "成分": ("成分都已连上" if not missing else
+                       "；".join(x for x in (f"{len(with_cand)} 个有候选、待人核" if with_cand else "",
+                                             f"{len(missing) - len(with_cand)} 个缺关联、没有候选" if len(missing) > len(with_cand) else "") if x)),
+              "公司": ("公司没认准（有同名候选）" if any(r.get("same_name_orgs") for r in comp) else "公司没认准") if comp else "原件没写公司"}
+    gaps = bool(missing) or bool(comp)  # 公司还不是正式对象：持有人、生产企业都算缺口
+    status = _status("unresolved", "成分或公司还有没认准的，见各块") if gaps else _status("ok")
     statement = "按今天算；只含目录集这一条原件；公司还没认准。"
     detail = ("按今天算（业务日、所知日都是今天）。清单是这个批准文号在国家药品审评中心化学药品目录集原件里逐栏写明的内容；"
                  "成分只在同条原件英文名原样就是一个能用的药对象（对上公开药物库编号或人核过）时才算连上；拆段、去剂型、去盐这类程序规则找到的只当候选，"
@@ -254,7 +262,7 @@ def product_profile(ref: str, business_date: str | None = None, known_date: str 
                  "标“公司未认准”；国内没有可用的生产场地编号，生产企业只按企业名记，原件没写地址，同名企业几个厂区分不开（标“分不开”，不建场地对象）；"
                  "原件没写关系的起止日期，写“未知”；“批准日期”是目录集写的日期，不一定是首次获批。药学方向只列挂在产品层的四个，原件写明的槽位照填，"
                  "说明书、医保和集采等还没有来源的写“未知”。")
-    return {**out, "rows": rows, "clues": clues, "total": total, "statement": statement, "statement_detail": detail, "status": status,
+    return {**out, "rows": rows, "clues": clues, "total": total, "statement": statement, "statement_detail": detail, "status": status, "status_blocks": blocks,
             "slots": _slots(claims, smap),
             "product": {"name": obj["name"], "approval_no": obj["id_value"], "country": P.COUNTRY}}
 
@@ -345,9 +353,8 @@ def product_page(ref: str, src=None) -> dict | None:
     unmatched += [{"kind": CLUE, "text": c["text"], "ref": c["ref"]} for c in prof["clues"]]
     day = next((r["text"] for r in rows if r["label"] == DATE_LABEL), None)
     src_day = next((r["source"] for r in rows if r["label"] == DATE_LABEL), None)
-    flags = [{"text": "照原件逐栏建的，没有用模型", "tone": "info"}, {"text": "公司未认准：持有人、生产企业按原件写的名字", "tone": "warn"}]
-    if prof["status"]["note"]:
-        flags.append({"text": prof["status"]["note"], "tone": "warn"})
+    # 页头只写“产品已认准”（和照原件建的）；成分、公司的状态在各自那一块里说，不出整页状态
+    flags = [{"text": prof["status_blocks"]["产品"], "tone": "info"}, {"text": "照原件逐栏建的，没有用模型", "tone": "info"}]
     return {"ref": ref, "kind": P.KIND, "kind_label": "上市产品", "name": prof["product"]["name"],
             "header": {"aliases": [{"text": n} for n in names], "ids": [{"label": "批准文号", "value": prof["product"]["approval_no"]}],
                        "flags": flags, "merged": []},
@@ -356,7 +363,7 @@ def product_page(ref: str, src=None) -> dict | None:
             "links": [{"kind": "drug", "label": "成分（已连上）", "total": len({r["ref"] for r in linked}),
                        "items": [{"ref": r["ref"], "name": r["linked_name"]} for r in linked]}] if linked else [],
             "graph": None, "unmatched": unmatched,
-            "product": {**{k: prof[k] for k in ("function", "version", "total", "statement", "statement_detail", "status")}, "rows": page_rows,
+            "product": {**{k: prof[k] for k in ("function", "version", "total", "statement", "statement_detail", "status", "status_blocks")}, "rows": page_rows,
                         "slots": [{**d, "slots": [{**x, "source": strip(x["source"]) if x["source"] else None} for x in d["slots"]]} for d in prof["slots"]],
                         "clues": prof["clues"], "approval_no": prof["product"]["approval_no"], "country": prof["product"]["country"]},
             "provenance": {"rows": len(rows), "version_unknown": provenance.unknown_count([r["source"] for r in rows if r.get("source")]),

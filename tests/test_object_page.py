@@ -111,3 +111,30 @@ def test_company_claims_render_without_internal_codes():
         assert p in op.MULTI_VALUED
     shown = op.render("zzz.unknown", role)
     assert "pm-line2" not in shown and "T1-05-x" not in shown and "product:approval_cn" not in shown
+
+
+
+def test_backstage_flow_stays_off_the_page_and_identity_is_one_sentence():
+    """后台审核流水（认药每一轮、筛药名、人的判断、写入批次……）不进前台说法表；页头只留当前状态一句，不带人、会话、模型、路径、小类代号。"""
+    for p in ("drug.identity", "drug.name_check", "human.judgment", "org.batch_state", "product.retracted"):
+        assert p in op.BACKSTAGE_PREDICATES
+    v = {"at": "2026-12-02T02:51:29Z", "by": "pm-opus-session", "rule": "promote-eligible", "status": "matched", "step": "alias_exact",
+         "anchor": {"type": "ncit", "code": "C133230"}, "audit": {"by": "ai-spotcheck-sonnet-20261202b", "ledger_file": "/data/atlas-audit/spot_check.jsonl",
+         "ledger_line": 14, "subclass": "exact/own/drug_lib/plain"}, "audit_state": "ai_pass_pending_teacher"}
+    flag = op.identity_flag(v, "public_db")
+    assert flag == "认药：对上公开药物库编号 C133230（AI 抽检通过、待老师复看）"
+    for bad in ("pm-opus", "sonnet", "/data/", "jsonl", "exact/own", "promote"):
+        assert bad not in flag
+    assert op.identity_flag({**v, "audit": None, "audit_state": None}, "reviewed") == "认药：人核过"
+    assert op.identity_flag({"status": "human", "anchor": {"type": "human"}}, "registry") == "认药：待人核"
+    assert op.identity_flag({"status": "new", "anchor": {"type": "new"}}, "registry") == "认药：库里新建，没对上公开药物库"
+
+
+def test_m61_links_say_ai_checked_never_human(monkeypatch):
+    """中文药名（M61）写的连接：“怎么来的”写 AI 抽检通过、待老师复看；绝不写人核过（读不到抽检账也一样）。"""
+    monkeypatch.setattr(op, "_M61_STATE", {})
+    v = {"via": "cn_fullname", "name": "头孢泊肟酯", "m61_batch": "m61-20261203b", "object_id": "drug:name:cefpodoxime proxetil"}
+    label = op.method_label("registry", v, "app.drug_cn")
+    assert label in ("AI 抽检通过、待老师复看", "老师复看通过") and "人核" not in label
+    assert op.method_label("registry", {"via": ["cn_generic"], "name": "制霉菌素口服混悬液", "m61_batch": "m61-20261203b"}, "reg.drug") == label
+    assert op.label_of("app.drug_cn") == ("中文通用名对上的药", "受理") and op.label_of("drug.name_cn") == ("中文名", "药")

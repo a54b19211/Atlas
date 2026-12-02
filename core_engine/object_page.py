@@ -49,7 +49,8 @@ PREDICATES = {
     "org.country": ("所在国家", "公司"), "org.alias": ("别名", "公司"),
     "org.catalog_role": ("目录集里的角色", "目录集角色"), "org.listing": ("上市代码", "公司"), "org.uscc": ("统一社会信用代码", "公司"),
     "org.member_of": ("属于哪个集团", "公司"), "org.same_as": ("是同一家", "公司"), "org.batch_state": ("写入记录", "程序记录"),
-    "drug.alias": ("别名", "药"), "drug.identity": ("认成了哪个药", "药"), "drug.possibly_same": ("可能是同一个，待人核", "药"),
+    "drug.alias": ("别名", "药"), "drug.name_cn": ("中文名", "药"), "app.drug_cn": ("中文通用名对上的药", "受理"),
+    "app.drug_diff": ("药名对不上", "受理"), "drug.identity": ("认成了哪个药", "药"), "drug.possibly_same": ("可能是同一个，待人核", "药"),
     "drug.name_check": ("是不是药名", "药"), "drug.approval_no": ("批准文号", "药"),
 }
 OTHER = ("其他记录", "其他")
@@ -58,6 +59,49 @@ GROUP_ORDER = ("试验", "受理", "监管名单", "公司", "目录集角色", 
 PROGRAM_PREDICATES = {"drug.identity", "drug.name_check", "drug.possibly_same", "trial.first_phase3", "org.batch_state",
                       "org.same_as_candidate", "org.member_of_candidate", "product.batch", "product.retracted", "product.restored"}
 ROLE_ZH = {"持有人": "上市许可持有人", "生产企业": "生产企业"}
+# 后台审核流水（认药的每一轮、筛药名、人的判断、待人核的配对、写入批次、撤回恢复）：不进前台说法表、不进计数、不进时间线，
+# 页头只留当前状态一句（identity_flag、药名那一句）。流水本身在审核页和账里看。
+BACKSTAGE_PREDICATES = {"drug.identity", "drug.name_check", "human.judgment", "drug.possibly_same", "org.batch_state", "org.same_as_candidate",
+                        "org.member_of_candidate", "product.batch", "product.retracted", "product.restored"}
+AI_PENDING = "AI 抽检通过、待老师复看"
+_M61_STATE: dict = {}
+
+
+def m61_state() -> str:
+    """M61 中文药名这批连接现在的复看状态（读抽检账 cn_generic 各小类；60 秒缓存）。读不到也只说“AI 抽检通过、待老师复看”，不说人核过。"""
+    now = time.monotonic()
+    if _M61_STATE and now - _M61_STATE["at"] < 60:
+        return _M61_STATE["text"]
+    text_ = AI_PENDING
+    try:
+        from core_engine import drug_identity
+
+        states = [v["state"] for k, v in drug_identity.subclass_states().items() if k.startswith("cn_generic/")]
+        if states and all(s == "passed" for s in states):
+            text_ = "老师复看通过"
+    except Exception:  # noqa: BLE001
+        pass
+    _M61_STATE.update(at=now, text=text_)
+    return text_
+
+
+def identity_flag(value, method: str | None) -> str | None:
+    """（纯函数）最新一条认药说法 → 页头一句当前状态；不带写的人、会话名、模型名、账的路径和行号、小类代号。"""
+    if not isinstance(value, dict):
+        return None
+    status, a = value.get("status"), value.get("anchor") or {}
+    if status == "matched":
+        if method == "reviewed":
+            return "认药：人核过"
+        if a.get("type") in ("skeleton", "ncit", "chembl", "drugbank"):
+            code = a.get("id_value") or a.get("code") or a.get("chembl_id") or (a.get("node_ids") or [""])[0]
+            state = value.get("audit_state") or (value.get("audit") or {}).get("state") or ("ai_pass_pending_teacher" if value.get("audit") else None)
+            tail = {"ai_pass_pending_teacher": f"（{AI_PENDING}）", "passed": "（老师复看通过）"}.get(state, "")
+            return f"认药：对上公开药物库编号 {code}{tail}"
+        if a.get("type") == "object":
+            return "认药：按规则并到另一个药"
+        return "认药：对上了"
+    return {"human": "认药：待人核", "new": "认药：库里新建，没对上公开药物库", "rejected_by_check": "认药：被核对规则拦下，待人核"}.get(status)
 ROLE_ITEMS_MAX = 500
 SHORT_LIST = {"btd": "突破性治疗", "priority": "优先审评", "data_protection": "数据保护", "conditional": "附条件批准"}
 LIST_LABEL = {"btd": "突破性治疗药物名单", "priority": "优先审评名单", "data_protection": "数据保护名单", "conditional": "附条件批准名单"}
@@ -118,6 +162,8 @@ def label_of(predicate: str) -> tuple[str, str]:
 
 
 def method_label(method: str, value=None, predicate: str | None = None) -> str:
+    if isinstance(value, dict) and value.get("m61_batch"):
+        return m61_state()  # 中文药名（M61）：AI 抽检过，不是人核
     if method == "registry" and isinstance(value, dict) and value.get("via"):
         return "程序按规则认的"
     if method == "registry" and predicate in PROGRAM_PREDICATES:
@@ -599,19 +645,22 @@ def _block(conn, ref, where, params, by_name, own: bool, group, cursor, limit, s
     if own:
         if not by_name:
             for p, n in conn.execute(text("SELECT predicate, count(*) FROM atlas_claims WHERE subject_id = :o GROUP BY 1"), {"o": ref}):
-                counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
+                if p not in BACKSTAGE_PREDICATES:
+                    counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
     else:
         for p, n in conn.execute(text(f"SELECT c.predicate, count(*) FROM atlas_claims c WHERE {where} GROUP BY 1"), params):
-            counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
+            if p not in BACKSTAGE_PREDICATES:
+                counts[label_of(p)[1]] = counts.get(label_of(p)[1], 0) + n
     groups = [{"group": g, "label": g, "count": counts[g]} for g in GROUP_ORDER if g in counts]
     chosen = group if group in counts else (groups[0]["group"] if groups else None)
     rows = []
     if chosen:
         cond = "c.predicate = ANY(:gp)" if chosen != "其他" else "NOT (c.predicate = ANY(:known))"
-        gp = {"gp": [p for p in PREDICATES if label_of(p)[1] == chosen], "known": list(PREDICATES), "cur": cursor if cursor else 2 ** 62, "n": limit + 1}
+        gp = {"gp": [p for p in PREDICATES if label_of(p)[1] == chosen and p not in BACKSTAGE_PREDICATES],
+              "known": list(PREDICATES) + sorted(BACKSTAGE_PREDICATES), "cur": cursor if cursor else 2 ** 62, "n": limit + 1}
         if own:
             rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE c.subject_id = :o AND {cond} AND c.predicate <> ALL(:skip) AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
-                                {**gp, "o": ref, "skip": list(skip_preds)}).mappings().all()
+                                {**gp, "o": ref, "skip": list(skip_preds) + sorted(BACKSTAGE_PREDICATES)}).mappings().all()
         else:
             rows = conn.execute(text(f"SELECT {COLS} FROM atlas_claims c WHERE {where} AND {cond} AND c.claim_id < :cur ORDER BY c.claim_id DESC LIMIT :n"),
                                 {**params, **gp}).mappings().all()
@@ -768,7 +817,7 @@ def _conflicts(conn, ref, sources):
         by.setdefault(r["predicate"], []).append(r)
     out, preds = [], []
     for p, rs in by.items():
-        if p in MULTI_VALUED or len({json.dumps(canon(r["value"]), ensure_ascii=False) for r in rs}) < 2:
+        if p in MULTI_VALUED or p in BACKSTAGE_PREDICATES or len({json.dumps(canon(r["value"]), ensure_ascii=False) for r in rs}) < 2:
             continue
         src = sources([r["version_id"] for r in rs if r["version_id"]])
         its = []
@@ -791,8 +840,25 @@ def _header(conn, obj, by_name) -> dict:
     ref = obj["object_id"]
     if obj["id_scheme"] in SCHEME_LABEL:
         ids.append({"label": SCHEME_LABEL[obj["id_scheme"]], "value": obj["id_value"]})
-    for r in conn.execute(text("SELECT predicate, value, method FROM atlas_claims WHERE subject_id = :o AND predicate IN ('drug.alias','org.alias','drug.approval_no','reg.approval_no','drug.name_check','org.country') ORDER BY claim_id"), {"o": ref}).mappings():
+    latest_only = ("drug.name_check", "drug.identity", "org.country")
+    rows_h = conn.execute(text("SELECT predicate, value, method FROM atlas_claims WHERE subject_id = :o AND predicate IN "
+                               "('drug.alias','org.alias','drug.approval_no','reg.approval_no','drug.name_check','org.country','drug.identity','drug.name_cn') "
+                               "ORDER BY claim_id"), {"o": ref}).mappings().all()
+    last = {r["predicate"]: r for r in rows_h}
+    rows_h = [r for r in rows_h if r["predicate"] not in latest_only or r is last.get(r["predicate"])]  # 只留当前状态，不列流水
+    cn_names = []
+    for r in rows_h:
         v = r["value"]
+        if r["predicate"] == "drug.identity":
+            f = identity_flag(v, r["method"])
+            if f:
+                flags.append({"text": f, "tone": "info" if r["method"] == "reviewed" or (isinstance(v, dict) and v.get("status") == "matched") else "warn"})
+            continue
+        if r["predicate"] == "drug.name_cn":
+            n = v.get("name") if isinstance(v, dict) else None
+            if n and n not in cn_names:
+                cn_names.append(n)
+            continue
         if r["predicate"] in ("drug.alias", "org.alias"):
             for a in (v.get("aliases") if isinstance(v, dict) else v) or []:
                 if a and a not in [x["text"] for x in aliases]:
@@ -805,6 +871,8 @@ def _header(conn, obj, by_name) -> dict:
             flags.append({"text": "是不是药名还没判准", "tone": "warn"})
         elif r["predicate"] == "org.country":
             flags.append({"text": "国别是模型判的" if r["method"] == "model" else "国别经人复核", "tone": "info"})
+    if cn_names:
+        flags.append({"text": f"中文名 {'、'.join(cn_names)}：{m61_state()}", "tone": "warn"})
     if obj["kind"] == "org":
         try:
             s = conn.execute(text("SELECT needs_review FROM atlas_sponsors WHERE name_norm = :n"), {"n": obj["id_value"]}).first()
@@ -831,6 +899,7 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
             continue
         seen.add(key)
         picked.append((day, r))
+    picked = [(d, r) for d, r in picked if r["predicate"] not in BACKSTAGE_PREDICATES]
     picked.sort(key=lambda x: x[0], reverse=True)
     picked = picked[:TIMELINE_MAX]
     subj = list({r["subject_id"] for _, r in picked})
