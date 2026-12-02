@@ -2,6 +2,7 @@
 
 返回和国别面板同一个样子：{kind, object, [other], question, rule, sections:[{key, title, strength, ...}]}；
 没有资料的栏 empty=True（前端写“这一项没有资料”）。程序初判不在这里（见 evidence_panels.initial）。"""
+import re
 from sqlalchemy import text
 
 from core_engine import drug_link_view as dlv
@@ -14,6 +15,16 @@ SAMPLE = 100  # 每边最多取这么多试验来汇总申办方、病、期
 LABELS = (("name", "名字"), ("name_type", "名字类型"), ("sponsor", "申办方"), ("disease", "病"), ("phase", "期"),
           ("drug_type", "药类型"), ("target", "靶点"), ("ids", "编号"))
 
+
+
+INTERNAL_REF = re.compile(r"[（(]\s*M\d+[^）)]*?记录\s*[）)]")
+
+
+def clean_origin(text):
+    """The list row's provenance as a person reads it: no internal record names (M20 12-01 记录 and the like)."""
+    if not text:
+        return text
+    return re.sub(r"\s{2,}", " ", INTERNAL_REF.sub("", text)).strip(" ；;，,")
 
 def _sec(key, title, strength, **kw):
     return {"key": key, "title": title, "strength": strength, **kw}
@@ -94,7 +105,13 @@ def same_drug_panel(conn, a: str, b: str) -> dict:
     else:
         secs.append(_sec("sponsor_warning", "申办方不同", "程序比对", warning=False, **({"empty": True} if sp["state"] == "missing" else {"text": "两边有相同的申办方。"})))
     sides = ev.sides_for(conn, a, b)
-    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"origins": [{"ref": s["ref"], "text": s["origin"]} for s in sides if s.get("origin")]} if any(s.get("origin") for s in sides) else {"empty": True})))
+    origins, seen = [], set()
+    for sd in sides:
+        t = clean_origin(sd.get("origin"))
+        if t and t not in seen:  # one pair record shows on both sides: say it once
+            seen.add(t)
+            origins.append({"ref": sd["ref"], "text": t})
+    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"origins": origins} if origins else {"empty": True})))
     secs.append(_sec("trials", "两边各出现在哪些试验（前三个）", "官方登记",
                      **({"sides": [{"ref": s["ref"], "name": s["name"], "trials_n": s["trials_n"], "trials": s["trials"]} for s in sides]} if any(s["trials_n"] for s in sides) else {"empty": True})))
     names = [r for r in (x["cells"]["name"][0] if x["cells"]["name"] else x["ref"] for x in (sa, sb))]
@@ -104,7 +121,7 @@ def same_drug_panel(conn, a: str, b: str) -> dict:
 def drug_link_panel(conn, object_id: str) -> dict:
     v = dlv.view(conn, object_id)
     side = v["spelling_side"]
-    secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": side["name"], "trials_n": side["trials_n"], "trials": side["trials"], "origin": side.get("origin")} if ev.visible(side) else {"empty": True}))]
+    secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": side["name"], "trials_n": side["trials_n"], "trials": side["trials"], "origin": clean_origin(side.get("origin"))} if ev.visible(side) else {"empty": True}))]
     cands = [{"cid": c["cid"], "anchor": c["anchor"], "name": c["name"], "source": c["source"], "source_text": c["source_text"], "why": c["why"], "card": c["card"]} for c in v["candidates"]]
     secs.append(_sec("candidates", "程序找到的候选（最多 5 个，不是答案）", "程序按名字找的", **({"candidates": cands} if cands else {"empty": True, "note": "没有找到候选"})))
     return {"kind": "drug_link", "object": {"id": object_id, "name": v["name"]}, "ok": v["ok"], "question": "这个写法是哪个药？", "rule": RULE_LINK, "sections": secs}
@@ -119,7 +136,7 @@ def not_drug_name_panel(conn, object_id: str) -> dict:
     side = ev.sides_for(conn, object_id)[0]
     name = side.get("name") or object_id
     secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": name, "trials_n": side["trials_n"]} if side["trials_n"] else {"empty": True}))]
-    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"text": side["origin"]} if side.get("origin") else {"empty": True})))
+    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"text": clean_origin(side["origin"])} if clean_origin(side.get("origin")) else {"empty": True})))
     tr = [{"nct": t["nct"], "quote": t["quote"], "sponsor": t["sponsor"]} for t in side["trials"][:TOP_NAME]]
     secs.append(_sec("trials", "它出现在哪些试验（前 5 个，干预栏原话）", "官方登记", **({"trials": tr, "trials_n": side["trials_n"]} if tr else {"empty": True})))
     chk = conn.execute(text("SELECT value FROM atlas_claims WHERE predicate = 'drug.name_check' AND subject_id = :s ORDER BY claim_id DESC LIMIT 1"), {"s": object_id}).scalar()

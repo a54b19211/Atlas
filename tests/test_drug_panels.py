@@ -90,3 +90,10 @@ def test_not_drug_name_panel_sections(world):
     assert s["r7"]["reason"] == "像剂量写法" and s["r7"]["teacher_only"] is True and s["trials"]["trials"][0]["quote"]
     empty = {x["key"]: x for x in P.panel("not_drug_name", B, engine=world)["sections"]}
     assert empty["r7"]["empty"] is True and empty["origin"].get("text") or empty["origin"].get("empty")
+
+
+def test_origin_text_drops_internal_record_names():
+    from core_engine.drug_panels import clean_origin
+
+    assert clean_origin("可能是受理表多打了一个 1，待人核（M20 12-01 记录）") == "可能是受理表多打了一个 1，待人核"
+    assert clean_origin("没有记录名的原话") == "没有记录名的原话" and clean_origin(None) is None
