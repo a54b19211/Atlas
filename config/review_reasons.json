@@ -1,0 +1,10 @@
+{
+  "same_reasons": [
+    {"code": "same_id", "label": "同一编号"},
+    {"code": "same_sponsor_trial", "label": "同一申办方同一试验"},
+    {"code": "salt_form", "label": "只差剂型或盐"},
+    {"code": "spelling", "label": "只差拼写或大小写"},
+    {"code": "other", "label": "其他（必写说明）"}
+  ],
+  "other_note_min": 6
+}

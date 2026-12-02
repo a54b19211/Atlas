@@ -611,7 +611,8 @@ def trail(kind: str | None = None, by: str | None = None, since: str | None = No
                     "object": {"id": v.get("object"), "name": r["oname"]},
                     "other": {"id": v.get("other"), "name": r["pname"]} if v.get("other") else None,
                     "target": v.get("target"), "before": v.get("before"), "after": v.get("after"), "revokes": v.get("revokes"),
-                    "revoked_by": r["revoked_by"], "effects": v.get("effects") or {}})
+                    "revoked_by": r["revoked_by"], "effects": v.get("effects") or {},
+                    "submitted_by": v.get("submitted_by"), "submitted_at": v.get("submitted_at"), "decided_by": v["by"], "decided_at": v["at"]})
     return {"rows": out, "next": out[-1]["judgment_id"] if len(rows) > limit and out else None}
 
 
@@ -628,5 +629,6 @@ def object_state(object_id: str, engine=None) -> dict:
         for cid, v in rows:
             if _effect_is_latest(conn, v, cid):
                 out.append({"judgment_id": cid, "kind": v["kind"], "action": v["action"], "by": v["by"], "at": v["at"], "note": v["note"],
-                            "target": v.get("target")})
+                            "target": v.get("target"), "submitted_by": v.get("submitted_by"), "submitted_at": v.get("submitted_at"),
+                            "decided_by": v["by"], "decided_at": v["at"]})
     return {"object_id": object_id, "active": out}

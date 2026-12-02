@@ -12,11 +12,22 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from core_engine import companies as co
+from core_engine import evidence as ev
 from core_engine import judgments
 
 SQL_TIMEOUT = "30s"
 KINDS = ("country", "same_drug", "same_company")
 KNOWN_CSV = Path("/data/dumps-zk/zk_legacy-entity_merge_log-人工-M68第一批标准答案-20261202.csv")
+REASONS_JSON = Path(__file__).resolve().parents[1] / "config" / "review_reasons.json"
+ANSWERS = ("same", "different", "unsure", "not_drug")
+
+
+def reasons() -> dict:
+    """选"是同一个"时可选的理由（放配置，改文件即可）。"""
+    return json.loads(REASONS_JSON.read_text(encoding="utf-8"))
+
+
+FIRST_BATCH_LAST_TIER = 3  # 学生第一批只发人核清单的前四档（带剂量真药、卡和命中里的药、中国申办方三期、监管名单），其余等小类抽检结果
 CONFLICT_CODES = ("changed", "not_latest", "already", "already_revoked", "cycle", "parent_child", "same_group")
 
 
@@ -50,7 +61,8 @@ def _pair(kind: str, payload: dict) -> tuple[str, str | None]:
 
 
 def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | None, submitter: str, group_id: str, note: str,
-           expect_claim_id: int | None, engine=None) -> dict:
+           expect_claim_id: int | None, choice: str | None = None, reason_code: str | None = None, seconds: int | None = None,
+           engine=None) -> dict:
     """建一条待老师过的提交。不写说法。同对象同类已有待过的返回 409。"""
     if kind not in KINDS:
         raise ReviewError(400, "bad_kind", "没有这种判断")
@@ -58,14 +70,29 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
     if (object_id and object_id != obj) or (other_id and other_id != oth):
         raise ReviewError(400, "mismatch", "object_id、other_id 和 payload 里的对象对不上")
     payload = {k: v for k, v in payload.items() if k != "expect_claim_id"}
+    if choice not in (None, "unsure", "not_drug") or (choice == "not_drug" and kind != "same_drug"):
+        raise ReviewError(400, "bad_choice", "这一类判断没有这个选项")
+    if choice is None and payload.get("verdict") == "same" and kind in ("same_drug", "same_company"):
+        cfg = reasons()
+        if reason_code not in {r["code"] for r in cfg["same_reasons"]}:
+            raise ReviewError(422, "reason_required", "选“是同一个”要从理由里选一条")
+        if reason_code == "other" and len((note or "").strip()) < cfg.get("other_note_min", 6):
+            raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
+    elif choice is not None or payload.get("verdict") != "same":
+        reason_code = None
+    with _engine(engine).connect() as conn:  # 取不到依据（两边都没在任何试验里出现）的，先不让判
+        _timeout(conn)
+        sides = [ev.side(conn, ref=x) for x in (obj, oth) if x]
+    if not ev.has_any(sides):
+        raise ReviewError(409, "no_evidence", "这一条在试验登记里取不到依据，先不能判")
     try:
         with _engine(engine).begin() as conn:
             _timeout(conn)
             sid = conn.execute(text(
-                "INSERT INTO judgment_submissions (kind, payload, object_id, other_id, submitter, group_id, note, expect_claim_id) "
-                "VALUES (:k, CAST(:p AS jsonb), :o, :t, :s, :g, :n, :e) RETURNING id"),
+                "INSERT INTO judgment_submissions (kind, payload, object_id, other_id, submitter, group_id, note, expect_claim_id, "
+                "choice, reason_code, seconds) VALUES (:k, CAST(:p AS jsonb), :o, :t, :s, :g, :n, :e, :c, :r, :x) RETURNING id"),
                 {"k": kind, "p": json.dumps(payload, ensure_ascii=False), "o": obj, "t": oth, "s": submitter, "g": group_id,
-                 "n": note, "e": expect_claim_id}).scalar_one()
+                 "n": note, "e": expect_claim_id, "c": choice, "r": reason_code, "x": seconds}).scalar_one()
     except IntegrityError:
         raise ReviewError(409, "pending_exists", "已有人提交，等老师看") from None
     return {"id": sid, "status": "pending_teacher"}
@@ -79,7 +106,7 @@ def _sub_row(r) -> dict:
 
 
 SUB_COLS = ("id, kind, object_id, other_id, submitter, group_id, submitted_at, status, note, decided_by, decided_at, reject_reason, "
-            "judgment_id, expect_claim_id, payload")
+            "judgment_id, expect_claim_id, payload, choice, reason_code, seconds")
 
 
 def list_submissions(*, group_id: str | None, submitter: str | None, status: str | None, limit: int = 500, engine=None) -> dict:
@@ -107,11 +134,16 @@ def approve(sid: int, *, decided_by: str, engine=None) -> dict:
         with _engine(engine).begin() as conn:
             _timeout(conn)
             s = _locked(conn, sid)
+            if s["choice"]:  # 拿不准 / 这不是药名：老师看过即可，不写任何说法
+                conn.execute(text("UPDATE judgment_submissions SET status='approved', decided_by=:d, decided_at=NOW() WHERE id=:i"),
+                             {"d": decided_by, "i": sid})
+                return {"ok": True, "id": sid, "status": "approved", "judgment_id": None, "affected": None}
             fn = judgments.JUDGMENT_KINDS[s["kind"]]
             kw = {**s["payload"], "by": decided_by}
             if s["expect_claim_id"] is not None:
                 kw["expect_claim_id"] = s["expect_claim_id"]
-            token = co.JUDGMENT_EXTRA.set({"submitted_by": s["submitter"], "submission_id": sid})
+            token = co.JUDGMENT_EXTRA.set({"submitted_by": s["submitter"], "submission_id": sid,
+                                           "submitted_at": s["submitted_at"].isoformat() if s.get("submitted_at") else None})
             try:
                 out = fn(conn, **kw)
             finally:
@@ -174,7 +206,8 @@ def pending_items(engine) -> tuple[list[dict], dict]:
             na, nb = (r["object"], r["other"]) if r["object"]["id"] == ia else (r["other"], r["object"])
             out.append({"item_key": f"pending|{r['kind']}|{ia}|{ib}", "source": "pending", "kind": r["kind"],
                         "a": {"name": na["name"], "ref": na["id"]}, "b": {"name": nb["name"], "ref": nb["id"]}, "known_answer": None})
-    links = {r["object"]["id"]: r for r in pend["rows"] if r["kind"] == "drug_link"}
+    held = sum(1 for r in pend["rows"] if r["kind"] == "drug_link" and r.get("tier", 0) > FIRST_BATCH_LAST_TIER)
+    links = {r["object"]["id"]: r for r in pend["rows"] if r["kind"] == "drug_link" and r.get("tier", 0) <= FIRST_BATCH_LAST_TIER}
     if links:
         with engine.connect() as conn:
             _timeout(conn)
@@ -198,24 +231,39 @@ def pending_items(engine) -> tuple[list[dict], dict]:
             na, nb = (row["object"]["name"], names[other]) if ia == oid else (names[other], row["object"]["name"])
             out.append({"item_key": f"pending|drug_link|{ia}|{ib}", "source": "pending", "kind": "drug_link",
                         "a": {"name": na, "ref": ia}, "b": {"name": nb, "ref": ib}, "known_answer": None})
-    return out, {"pending_rows": len(pend["rows"]), "pending_items": len(out), "drug_link_no_pair": skipped}
+    return out, {"pending_rows": len(pend["rows"]), "pending_items": len(out), "drug_link_no_pair": skipped, "drug_link_held_back": held}
 
 
 def refresh_items(engine=None, known_csv: Path | None = None) -> dict:
     eng = _engine(engine)
     items, st = pending_items(eng)
     known, kst = known_pairs(known_csv)
-    added = 0
+    added, no_evidence = 0, 0
+    with eng.connect() as conn:  # 出题只出取得到依据的：有对象编号的用一次全表的药/公司试验对照，旧库名字逐个按原话找
+        _timeout(conn)
+        with_trials = set(judgments.drug_trials(conn)) | set(judgments.org_trials(conn))
+        keep = []
+        for it in items + known:
+            refs = [x.get("ref") for x in (it["a"], it["b"]) if x.get("ref")]
+            if refs:
+                ok = any(x in with_trials for x in refs)
+            else:
+                ok = ev.has_any(item_evidence(conn, -1 - len(keep), it["a"], it["b"], it["kind"]))
+                _EVIDENCE.pop(-1 - len(keep), None)
+            if ok:
+                keep.append(it)
+            else:
+                no_evidence += 1
     with eng.begin() as conn:
         _timeout(conn)
-        for it in items + known:
+        for it in keep:
             added += conn.execute(text(
                 "INSERT INTO label_items (item_key, source, kind, a, b, known_answer) VALUES (:k, :s, :kd, CAST(:a AS jsonb), CAST(:b AS jsonb), :ka) "
                 "ON CONFLICT (item_key) DO NOTHING"),
                 {"k": it["item_key"], "s": it["source"], "kd": it["kind"], "a": json.dumps(it["a"], ensure_ascii=False),
                  "b": json.dumps(it["b"], ensure_ascii=False), "ka": it["known_answer"]}).rowcount
         total = conn.execute(text("SELECT count(*) FROM label_items")).scalar_one()
-    return {"ok": True, "added": added, "total": total, "known_pairs": kst["pairs"], "known_rows": kst["rows"], **st}
+    return {"ok": True, "added": added, "total": total, "known_pairs": kst["pairs"], "known_rows": kst["rows"], "no_evidence": no_evidence, **st}
 
 
 # ── 标注 ──────────────────────────────────────────────────────────────
@@ -223,20 +271,44 @@ OPEN_FOR = ("SELECT i.item_id FROM label_items i LEFT JOIN label_answers a ON a.
             "HAVING count(a.id) < 2 AND NOT (bool_or(a.labeler = :l) IS TRUE)")
 
 
+_EVIDENCE: dict[int, list[dict]] = {}  # 题的依据按题号记着（题和试验说法在一次运行里不变；重启即清）
+
+
+def item_evidence(conn, item_id: int, a: dict, b: dict, kind: str = "") -> list[dict]:
+    """题两边的依据。有对象编号按编号，旧库名字按登记里的原话（公司按申办方、其他按药名）。"""
+    if item_id not in _EVIDENCE:
+        etype = (kind or "").removeprefix("known_") or None
+        if len(_EVIDENCE) > 20000:
+            _EVIDENCE.clear()
+        _EVIDENCE[item_id] = [ev.for_item_side(conn, x, etype if not x.get("ref") else None) for x in (a, b)]
+    return _EVIDENCE[item_id]
+
+
+def item_evidence_by_id(item_id: int, engine=None) -> dict:
+    with _engine(engine).connect() as conn:
+        _timeout(conn)
+        row = conn.execute(text("SELECT a, b, kind FROM label_items WHERE item_id = :i"), {"i": item_id}).first()
+        if not row:
+            raise ReviewError(404, "no_such_item", "没有这道题")
+        return {"item_id": item_id, "evidence": item_evidence(conn, item_id, row[0], row[1], row[2])}
+
+
 def next_item(*, labeler: str, group_id: str | None = None, engine=None) -> dict:
     """给这个人一道还没满两人、他没标过的题；先补只差一人的。不返回已知答案、不返回别人的答案。"""
     with _engine(engine).connect() as conn:
         _timeout(conn)
-        row = conn.execute(text(
-            "SELECT i.item_id, i.a, i.b FROM label_items i WHERE i.item_id IN (" + OPEN_FOR + ") "
-            "ORDER BY (SELECT count(*) FROM label_answers x WHERE x.item_id = i.item_id) DESC, i.item_id LIMIT 1"), {"l": labeler}).first()
+        rows = conn.execute(text(
+            "SELECT i.item_id, i.a, i.b, i.kind FROM label_items i WHERE i.item_id IN (" + OPEN_FOR + ") "
+            "ORDER BY (SELECT count(*) FROM label_answers x WHERE x.item_id = i.item_id) DESC, i.item_id LIMIT 40"), {"l": labeler}).all()
         left = conn.execute(text(f"SELECT count(*) FROM ({OPEN_FOR}) t"), {"l": labeler}).scalar_one()
-    if not row:
-        return {"item_id": None, "a": None, "b": None, "remaining": 0}
-    return {"item_id": row[0], "a": row[1], "b": row[2], "remaining": left}
+        for row in rows:  # 取不到依据的题不发
+            sides = item_evidence(conn, row[0], row[1], row[2], row[3])
+            if ev.has_any(sides):
+                return {"item_id": row[0], "a": row[1], "b": row[2], "remaining": left, "evidence": sides}
+    return {"item_id": None, "a": None, "b": None, "remaining": 0}
 
 
-def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str, engine=None) -> dict:
+def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str, seconds: int | None = None, engine=None) -> dict:
     try:
         with _engine(engine).begin() as conn:
             _timeout(conn)
@@ -244,8 +316,8 @@ def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str,
                 raise ReviewError(404, "no_such_item", "没有这道题")
             if conn.execute(text("SELECT count(*) FROM label_answers WHERE item_id=:i"), {"i": item_id}).scalar_one() >= 2:
                 raise ReviewError(409, "item_full", "这道题已经有两人标过了")
-            conn.execute(text("INSERT INTO label_answers (item_id, labeler, group_id, answer, note) VALUES (:i, :l, :g, :a, :n)"),
-                         {"i": item_id, "l": labeler, "g": group_id, "a": answer, "n": note})
+            conn.execute(text("INSERT INTO label_answers (item_id, labeler, group_id, answer, note, seconds) VALUES (:i, :l, :g, :a, :n, :x)"),
+                         {"i": item_id, "l": labeler, "g": group_id, "a": answer, "n": note, "x": seconds})
     except IntegrityError:
         raise ReviewError(409, "already_answered", "你已经标过这道题") from None
     return {"ok": True, "item_id": item_id}
@@ -255,7 +327,7 @@ def _items_view(conn, where: str, params: dict, limit: int) -> list[dict]:
     rows = conn.execute(text(
         "SELECT i.item_id, i.kind, i.a, i.b, i.known_answer, d.decided_by, d.answer AS d_answer, d.decided_at, "
         "(SELECT coalesce(jsonb_agg(jsonb_build_object('labeler', x.labeler, 'group_id', x.group_id, 'answer', x.answer, 'note', x.note, "
-        "'labeled_at', x.labeled_at) ORDER BY x.id), '[]'::jsonb) FROM label_answers x WHERE x.item_id = i.item_id) AS answers "
+        "'labeled_at', x.labeled_at, 'seconds', x.seconds) ORDER BY x.id), '[]'::jsonb) FROM label_answers x WHERE x.item_id = i.item_id) AS answers "
         f"FROM label_items i LEFT JOIN label_decisions d ON d.item_id = i.item_id WHERE {where} ORDER BY i.item_id LIMIT :limit"),
         {**params, "limit": limit}).mappings().all()
     out = []

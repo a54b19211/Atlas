@@ -12,6 +12,7 @@ MODELS = {"country": CountryIn, "same_drug": SameDrugIn, "same_company": SameCom
 
 subs = APIRouter(prefix="/api/judgments/submissions", tags=["submissions"])
 labels = APIRouter(prefix="/api/labels", tags=["labels"])
+evidence = APIRouter(prefix="/api/judgments", tags=["evidence"])
 
 
 class SubmitIn(BaseModel):
@@ -24,6 +25,9 @@ class SubmitIn(BaseModel):
     group_id: str = Field(pattern=ACCOUNT)
     note: str = Field(min_length=1, max_length=500)
     expect_claim_id: int | None = None
+    choice: str | None = Field(None, pattern="^(unsure|not_drug)$")  # 空＝是/不是；这两个只记意见，不写说法
+    reason_code: str | None = Field(None, max_length=40)
+    seconds: int | None = Field(None, ge=0, le=86400)
 
 
 class ApproveIn(BaseModel):
@@ -41,14 +45,15 @@ class LabelIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     labeler: str = Field(pattern=ACCOUNT)
     group_id: str = Field(pattern=ACCOUNT)
-    answer: str = Field(pattern="^(same|different|unsure)$")
+    answer: str = Field(pattern="^(same|different|unsure|not_drug)$")
     note: str = Field("", max_length=500)
+    seconds: int | None = Field(None, ge=0, le=86400)
 
 
 class DecideIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decided_by: str = Field(pattern=ACCOUNT)
-    answer: str = Field(pattern="^(same|different|unsure)$")
+    answer: str = Field(pattern="^(same|different|unsure|not_drug)$")
 
 
 def _run(fn, **kw):
@@ -63,11 +68,17 @@ def _run(fn, **kw):
 @subs.post("")
 def submit(body: SubmitIn, _: str = Depends(require_admin)):
     try:  # payload 按那一种判断的入参检查（含必填备注；payload 没写备注就用提交的 note）
-        payload = MODELS[body.kind].model_validate({**body.payload, "note": body.payload.get("note") or body.note}).model_dump()
+        shown = {**body.payload, "note": body.payload.get("note") or body.note}
+        if body.choice and body.kind != "country":  # 没有"是/不是"的结论：只检查对象写法，结论位置填占位
+            shown = {**shown, "verdict": "different"}
+        payload = MODELS[body.kind].model_validate(shown).model_dump()
+        if body.choice and body.kind != "country":
+            payload["verdict"] = None
     except ValidationError as exc:
         raise HTTPException(422, "payload 不合格：" + "; ".join(f"{'.'.join(map(str, e['loc']))} {e['type']}" for e in exc.errors())) from None
     return _run(S.submit, kind=body.kind, payload=payload, object_id=body.object_id, other_id=body.other_id, submitter=body.submitter,
-                group_id=body.group_id, note=body.note, expect_claim_id=body.expect_claim_id)
+                group_id=body.group_id, note=body.note, expect_claim_id=body.expect_claim_id,
+                choice=body.choice, reason_code=body.reason_code, seconds=body.seconds)
 
 
 @subs.get("")
@@ -84,6 +95,24 @@ def approve(sid: int, body: ApproveIn, _: str = Depends(require_admin)):
 @subs.post("/{sid}/reject")
 def reject(sid: int, body: RejectIn, _: str = Depends(require_admin)):
     return _run(S.reject, sid=sid, decided_by=body.decided_by, reason=body.reason)
+
+
+@evidence.get("/evidence")
+def evidence_of(a: str = Query(..., min_length=3, max_length=300), b: str | None = Query(None, min_length=3, max_length=300)):
+    """写法出现在哪些试验：每个对象总数加前三个（登记号、申办方、病、期、登记里的原话）。读口不要口令。"""
+    from core_engine import evidence as E
+
+    return _run(E.for_refs, refs=[x for x in (a, b) if x])
+
+
+@evidence.get("/reasons")
+def reasons():
+    return S.reasons()
+
+
+@labels.get("/{item_id}/evidence")
+def item_evidence(item_id: int):
+    return _run(S.item_evidence_by_id, item_id=item_id)
 
 
 @labels.post("/items/refresh")

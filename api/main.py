@@ -47,6 +47,7 @@ app.include_router(object_page.router)
 app.include_router(judgments.router)
 app.include_router(judgment_review.subs)
 app.include_router(judgment_review.labels)
+app.include_router(judgment_review.evidence)
 
 
 # ── 统一错误处理 ────────────────────────────────────────────────────────
