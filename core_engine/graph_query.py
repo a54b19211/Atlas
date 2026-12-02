@@ -94,6 +94,12 @@ def graph_info(engine, build_id: int | None = None) -> dict:
             "skeleton_version_id": r["skeleton_version_id"], "rules_version": r["rules_version"], "not_connected": r["not_connected"]}
 
 
+def usable_target(step: dict | None) -> bool:
+    """同靶点清单能用的靶点线：有出处（ref），来路不是"模型或规则判定"（旧图没有 tier 栏，按 source_kind 认 model）。"""
+    s = step or {}
+    return bool(s.get("ref")) and s.get("source_kind") != "model" and s.get("tier") != "模型或规则判定"
+
+
 def _step(rel: str, d: dict | None, **extra) -> dict:
     d = {k: v for k, v in (d or {}).items() if v not in (None, "", [])}
     return {"rel": rel, **d, **extra}
@@ -225,15 +231,17 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
     info = graph_info(engine, build_id)
     drug = resolve_drug(engine, info, ref)
     keys = [d["key"] for d in drug]
-    fields = "{.source_kind, .ref, .date, .source_dbs, .source_urls, .relation, .source_name, .conflict, .multi_target}"
+    fields = "{.source_kind, .tier, .ref, .date, .source_dbs, .source_urls, .relation, .source_name, .conflict, .multi_target}"
     # 同一个基因符号挂在几个节点上的（被药打的有 23 个），按符号合并；没有符号的（NCBI 基因号）按节点自己
+    # 只用带出处、来路不是"模型或规则判定"的靶点线（设计《10》）：没有这样的线就是"靶点未知"，自己不出同行，也不出现在别人的同靶点清单里
     own, gene_keys = defaultdict(list), defaultdict(set)
     for r in read(f"MATCH (d:Drug)-[rt:TARGETS]->(g:Gene) WHERE d.key IN $ks RETURN g.key AS gene, g.symbol AS symbol, rt{fields} AS step",
                   {"ks": keys}):
-        own[r["symbol"] or r["gene"]].append(_step("TARGETS", r["step"], gene_key=r["gene"]))
-    rows = read(f"MATCH (g:Gene)<-[rp:TARGETS]-(p:Drug) WHERE (g.symbol IN $symbols OR g.key IN $symbols) AND NOT p.key IN $ks "
-                f"RETURN g.key AS gene, coalesce(g.symbol, g.key) AS symbol, p.key AS peer, p.name AS name, p.origin AS origin, rp{fields} AS step",
-                {"symbols": sorted(own), "ks": keys})
+        if usable_target(r["step"]):
+            own[r["symbol"] or r["gene"]].append(_step("TARGETS", r["step"], gene_key=r["gene"]))
+    rows = [r for r in read(f"MATCH (g:Gene)<-[rp:TARGETS]-(p:Drug) WHERE (g.symbol IN $symbols OR g.key IN $symbols) AND NOT p.key IN $ks "
+                            f"RETURN g.key AS gene, coalesce(g.symbol, g.key) AS symbol, p.key AS peer, p.name AS name, p.origin AS origin, "
+                            f"rp{fields} AS step", {"symbols": sorted(own), "ks": keys}) if usable_target(r["step"])] if own else []
     for r in rows:
         gene_keys[r["symbol"]].add(r["gene"])
     peer_keys = sorted({r["peer"] for r in rows})
@@ -278,7 +286,8 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
                    default=None)
         is_model = all(s.get("source_kind") == "model" for s in m["steps"])
         model_n += is_model
-        out.append({"gene": symbol, "gene_keys": sorted(gene_keys[symbol]), "peer": sorted(m["names"].values(), key=lambda x: (x is None, x))[0], "peer_keys": sorted(nodes),
+        out.append({"nature": "线索",  # 同靶点只是线索，不进卡面事实句（组员规矩：清单每行标事实或线索；设计《09》《10》）
+                    "gene": symbol, "gene_keys": sorted(gene_keys[symbol]), "peer": sorted(m["names"].values(), key=lambda x: (x is None, x))[0], "peer_keys": sorted(nodes),
                     "origin": m["origin"], "max_phase": max_phase(phases, order), "phase_rank": phase_rank(phases, order),
                     "trial_count": len(tl), "sponsors": sponsors[:50], "best_source": best, "target_model_only": is_model,
                     "target_steps": m["steps"], "own_target_steps": own.get(symbol, []),
@@ -292,7 +301,7 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
                         "ledger": [{"gene": r["gene"], "peer": r["peer"], "peer_keys": r["peer_keys"]} for r in out],
                         "peers": out[:limit], "own_targets": [{"gene": s, "steps": st} for s, st in own.items()],
                         "target_status": "known" if own else "unknown",
-                        "note": None if own else "靶点未知（骨架里有这个药、没有靶点边；M24 补上之前不返回同行）"}, ["靶点", "认到骨架"])
+                        "note": None if own else "靶点未知（没有带出处的靶点线，不猜；补上一条有出处的靶点线之前不返回同行）"}, ["靶点", "认到骨架"])
 
 
 # ── 2. 机构和集团的活动 ───────────────────────────────────────────────

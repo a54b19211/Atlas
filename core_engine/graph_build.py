@@ -163,6 +163,20 @@ def tests_ends(drug_ids, drug_key: dict, gate_out: dict) -> tuple[list[str], Cou
     return sorted(ends), why
 
 
+# 每条线的来路，五档（设计《10》第五节；靠前的优先）。说法表的来路（method）和骨架线的 public_db 对过来。
+TIER_REVIEWED, TIER_LICENSED, TIER_OFFICIAL, TIER_PUBLIC_DB, TIER_CANDIDATE = "人核过", "授权数据", "官方栏目原样", "公开库收录", "模型或规则判定"
+TIER_OF_SOURCE = {"reviewed": TIER_REVIEWED, "licensed": TIER_LICENSED, "registry": TIER_OFFICIAL, "public_db": TIER_PUBLIC_DB,
+                  "model": TIER_CANDIDATE}
+
+
+def tier_of(source_kind: str, line_kind: str = "fact") -> str:
+    """线的来路档。结构线（同名对：我们按名字配的）没有说法来路，记"模型或规则判定"——它不是事实，只用来把同一个药的两个骨架节点并起来；
+    认不出的来路也算这一档（宁缺）。"""
+    if line_kind != "fact":
+        return TIER_CANDIDATE
+    return TIER_OF_SOURCE.get(source_kind or "", TIER_CANDIDATE)
+
+
 # ── CSV 写手 ──────────────────────────────────────────────────────────
 class Out:
     """点文件、线文件的写手：同时记数。线进文件之前过出处门。"""
@@ -177,6 +191,7 @@ class Out:
         self.date_missing = Counter()         # 线类型 → 缺日期的条数
         self.keys = defaultdict(set)          # 标签 → key 集合（线两头存在不存在）
         self.specs = {}                       # 文件名 → ("node"/"rel", 列名)
+        self.tiers = defaultdict(Counter)     # 线类型 → 来路五档 → 条数
 
     def _open(self, fname: str, header: list[str], cols: list[str], kind: str, extra=None):
         f = open(self.dir / fname, "w", encoding="utf-8", newline="")
@@ -190,7 +205,7 @@ class Out:
                                                                                                     "rows": 0})
 
     def rel_file(self, fname: str, rtype: str, cols: list[str]):
-        self._open(fname, [":START_ID", ":END_ID", "source_kind", "ref", "date", "line_kind", *cols],
+        self._open(fname, [":START_ID", ":END_ID", "source_kind", "tier", "ref", "date", "line_kind", *cols],
                    [c.split(":")[0] for c in cols], "rel", {"type": rtype, "rows": 0})
 
     def node(self, fname: str, label: str, key: str, **props):
@@ -211,12 +226,17 @@ class Out:
         if line_kind == "fact" and not source_kind:
             self.skipped[rtype]["no_source_kind"] += 1
             return False
+        tier = tier_of(source_kind, line_kind)
+        if line_kind == "fact" and tier == TIER_CANDIDATE:  # 模型或规则判定的事实线只是候选，第一次建图不进
+            self.by_rule[f"{rtype} 不画：来路是{TIER_CANDIDATE}（只是候选）"] += 1
+            return False
         if start_label and start not in self.keys[start_label] or end_label and end not in self.keys[end_label]:
             self.skipped[rtype]["endpoint_missing"] += 1
             return False
-        self.writers[fname].writerow([start, end, source_kind, ref, date_, line_kind, *[props.get(c, "") for c in spec["cols"]]])
+        self.writers[fname].writerow([start, end, source_kind, tier, ref, date_, line_kind, *[props.get(c, "") for c in spec["cols"]]])
         spec["rows"] += 1
         self.rels[rtype] += 1
+        self.tiers[rtype][tier] += 1
         if line_kind == "fact" and not date_:
             self.date_missing[rtype] += 1
         return True
@@ -314,7 +334,8 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | 
     from sqlalchemy import text
 
     one = lambda sql, **kw: conn.execute(text(sql), kw).scalar()  # noqa: E731
-    ver = conn.execute(text("SELECT name, version, license FROM atlas_skeleton_versions WHERE version_id=:v"), {"v": version_id}).one()
+    ver = conn.execute(text("SELECT name, version, license, dataset_doi, source_dir, manifest FROM atlas_skeleton_versions WHERE version_id=:v"),
+                       {"v": version_id}).one()
     label = f"{ver.name} {ver.version}"
     sdate = rules["skeleton_dates"].get(label, "")
     order = rules["phase_order"]
@@ -404,6 +425,7 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | 
 
     # 三、骨架线（事实线：来路 public_db，出处是骨架记录号，日期是骨架发布日）
     skel_ref = lambda no: f"skel:{version_id}:{no}"  # noqa: E731
+    back_ref = None
     for r in stream(conn, "SELECT edge_no, edge_kind, src_id, dst_id, relation, is_target, source_dbs, source_urls, mechanisms, conflict "
                           "FROM atlas_skel_edges WHERE version_id=:v AND NOT explore_only ORDER BY edge_no", {"v": version_id}):
         kind, src, dst, no = r["edge_kind"], r["src_id"], r["dst_id"], r["edge_no"]
@@ -418,10 +440,12 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | 
             if is_antibody(src) and is_fc_effector(r["source_dbs"], gene_symbol.get(dst, ""), rules):
                 out.by_rule["drug_gene不算靶点：抗体的 Fc 受体/补体（只来自 DrugBank）"] += 1
                 continue
-            out.rel("rel_TARGETS.csv", src, dst, "public_db", skel_ref(no), sdate, start_label="Drug", end_label="Gene",
-                    relation=r["relation"], source_dbs=_arr(r["source_dbs"]), source_urls=_arr(urls),
-                    mechanism=_arr(r["mechanisms"] or []), conflict="" if r["conflict"] is None else str(bool(r["conflict"])).lower(),
-                    source_name=label)
+            wrote = out.rel("rel_TARGETS.csv", src, dst, "public_db", skel_ref(no), sdate, start_label="Drug", end_label="Gene",
+                            relation=r["relation"], source_dbs=_arr(r["source_dbs"]), source_urls=_arr(urls),
+                            mechanism=_arr(r["mechanisms"] or []), conflict="" if r["conflict"] is None else str(bool(r["conflict"])).lower(),
+                            source_name=label)
+            if wrote and back_ref is None:  # 验收用：一条点得回"底图哪一版的哪条线"的线（写出的第一条骨架靶点线）
+                back_ref = skeleton_back_ref(label, version_id, "drug_gene", no, src, dst, r["relation"], r["source_dbs"])
         elif kind == "pathway_gene":
             a, b = (src, dst) if src in out.keys["Gene"] else (dst, src)  # 方向按点的种类定：基因指向通路
             out.rel("rel_IN_PATHWAY.csv", a, b, "public_db", skel_ref(no), sdate, start_label="Gene", end_label="Pathway",
@@ -549,8 +573,30 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict, sample: int | 
             nc.append({"name": p["name"], "owner": p["owner"], "waiting_for": f"说法 {p['predicate']} 还没有"})
     if in_census is None:
         nc.append({"name": "试验在不在普查盘里（in_census）", "owner": "M53", "waiting_for": "表 atlas_global_trials 还没有"})
+    record = skeleton_record(label, version_id, ver.dataset_doi, sdate, ver.manifest,
+                             nodes={"药": out.specs["node_drug_skeleton.csv"]["rows"], "靶点基因": out.nodes["Gene"], "疾病": out.nodes["Disease"],
+                                    "通路": out.nodes["Pathway"]},
+                             lines={"药打哪个靶点": skel_targets_written, "靶点在哪条通路": out.rels["IN_PATHWAY"],
+                                    "疾病的上下级": out.rels["SUBTYPE_OF"], "药批过哪些病": out.rels["INDICATED_FOR"]},
+                             back_ref=back_ref)
+    source_mark["skeleton_record"] = record
     return {"out": out, "a1": a1, "rel_check": rel_check, "source_mark": source_mark, "not_connected": nc, "label": label,
-            "license": ver.license, "mapped_drugs": mapped}
+            "license": ver.license, "mapped_drugs": mapped, "skeleton_record": record}
+
+
+def skeleton_back_ref(label: str, version_id: int, edge_kind: str, edge_no: int, src: str, dst: str, relation, source_dbs) -> dict:
+    """一条骨架线点回底图：图里的出处 ref（skel:<版本号>:<导入序号>），加底图原文件和那一行的原始标识（from、to、relation）。"""
+    return {"ref": f"skel:{version_id}:{edge_no}", "底图": label, "原始文件": f"{edge_kind}.parquet",
+            "原始标识": {"from": src, "to": dst, "relation": relation}, "来源库": list(source_dbs or [])}
+
+
+def skeleton_record(label: str, version_id: int, doi: str, release_date: str, manifest: dict | None, nodes: dict, lines: dict, back_ref) -> dict:
+    """建图记录里多记的三样（设计《10》、06 第 4.5 节）：实际导入的底图版本（含发布日、数据集编号、文件校验值）、
+    范围（底图四类点、四类线各多少）、一条点得回"底图哪一版的哪条线"的关系。写进 atlas_graph_builds.source_mark。"""
+    files = (manifest or {}).get("files") or []
+    return {"底图": label, "version_id": version_id, "发布日": release_date, "数据集": doi,
+            "文件校验": {f.get("name"): f.get("md5") for f in files}, "校验都对": bool(files) and all(f.get("md5_ok") for f in files),
+            "范围": {"四类点": nodes, "四类线": lines}, "点回底图的一条线": back_ref}
 
 
 def a1_outside_drugs(conn, version_id: int, rules: dict) -> int:
@@ -647,7 +693,7 @@ def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = 
         parsed = parse_import_output(log)
         want_nodes, want_rels = sum(out.nodes.values()), sum(out.rels.values())
         imported_ok = code == 0 and parsed["nodes"] == want_nodes and parsed["relationships"] == want_rels
-        counts = {"nodes": dict(out.nodes), "rels": dict(out.rels)}
+        counts = {"nodes": dict(out.nodes), "rels": dict(out.rels), "tiers": {t: dict(v) for t, v in out.tiers.items()}}
         checks = {"A1": exp["a1"], "skeleton_rels": exp["rel_check"], "import": {"exit": code, **parsed, "expected_nodes": want_nodes,
                                                                                 "expected_rels": want_rels, "ok": imported_ok}}
         status = "built" if imported_ok else "failed"
@@ -669,7 +715,7 @@ def build(engine, skeleton: str, rules: dict | None = None, root: Path | None = 
             "没建(带不出出处)": {t: dict(v) for t, v in out.skipped.items()}, "按规则不画": dict(out.by_rule),
             "缺日期的事实线": dict(out.date_missing), "未接入": exp["not_connected"], "A1": exp["a1"], "骨架线对账": exp["rel_check"],
             "药对象并进骨架药": exp["mapped_drugs"], "import": checks["import"], "data_dir": str(build_dir / "data"),
-            "小批": exp["source_mark"].get("sample")}
+            "小批": exp["source_mark"].get("sample"), "来路五档": counts["tiers"], "底图记录": exp["skeleton_record"]}
 
 
 # ── diff / switch / purge / status ────────────────────────────────────

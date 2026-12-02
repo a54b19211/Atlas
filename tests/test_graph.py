@@ -164,7 +164,10 @@ def test_drug_object_absorbed_into_skeleton_drug_and_outside_target_lines(engine
     tests = {(r[":START_ID"], r[":END_ID"]) for r in rows(tmp_path, "rel_TESTS.csv")}
     assert ("trial:nct:NCT1", "CHEMBL1") in tests  # 试验线指向骨架药
     claim_targets = [r for r in rows(tmp_path, "rel_TARGETS.csv") if r["ref"].startswith("claim:")]
-    assert sorted(r["source_kind"] for r in claim_targets) == ["model", "registry"]  # 每个来路各一条；drug.target.skeleton 不读
+    assert sorted(r["source_kind"] for r in claim_targets) == ["registry"]  # drug.target.skeleton 不读；模型判的只是候选，不画
+    assert [r["tier"] for r in claim_targets] == ["官方栏目原样"]
+    assert exp["out"].by_rule["TARGETS 不画：来路是模型或规则判定（只是候选）"] == 1
+    assert exp["skeleton_record"]["点回底图的一条线"]["原始文件"] == "drug_gene.parquet"
     assert all(r[":START_ID"] == "drug:dev_code:SHRA1811" and r[":END_ID"] == "ENSG1" for r in claim_targets)
 
 
