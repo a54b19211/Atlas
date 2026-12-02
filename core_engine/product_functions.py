@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from core_engine import products as P
 
-VERSION = {"产品.档案": "2", "成分.产品列表": "2"}
+VERSION = {"产品.档案": "3", "成分.产品列表": "2"}
 STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认准", "ambiguous": "撞到多个候选请选"}
 NOT_OPEN = "这个历史口径还没开放"
 CATALOG_FULLY_LOADED = False  # 目录集整批进对象册（阶段 2）以后改成 True，成分.产品列表 才可能报“正常”
@@ -214,7 +214,8 @@ def product_profile(ref: str, business_date: str | None = None, known_date: str 
     total = {"清单行数": len(rows), "成分": len(ing), "已连上的成分（不重复的药对象）": len({r["ref"] for r in ing if r.get("ref")}),
              "缺关联的成分": len(missing), "上市许可持有人": len({r["text"] for r in rows if r["section"] == "上市许可持有人"}),
              "生产企业": len({r["text"] for r in rows if r["section"] == "生产企业"})}
-    status = _status("unresolved", f"{len(missing)} 个成分还没认准，照原件列出、标“缺关联”，没有硬连") if missing else _status("ok")
+    # 产品靠批准文号认的，身份确定：状态就是“正常”；成分缺关联只在清单行、合计里说，状态旁另起一句
+    status = _status("ok", f"其中 {len(missing)} 个成分缺关联（候选待人核）" if missing else "")
     statement = "按今天算；只含目录集这一条原件；公司还没认准。"
     detail = ("按今天算（业务日、所知日都是今天）。清单是这个批准文号在国家药品审评中心化学药品目录集原件里逐栏写明的内容；"
                  "成分只在同条原件英文名原样就是一个能用的药对象（对上公开药物库编号或人核过）时才算连上；拆段、去剂型、去盐这类程序规则找到的只当候选，"
@@ -311,7 +312,7 @@ def product_page(ref: str, src=None) -> dict | None:
     day = next((r["text"] for r in rows if r["label"] == DATE_LABEL), None)
     src_day = next((r["source"] for r in rows if r["label"] == DATE_LABEL), None)
     flags = [{"text": "照原件逐栏建的，没有用模型", "tone": "info"}, {"text": "公司未认准：持有人、生产企业按原件写的名字", "tone": "warn"}]
-    if prof["status"]["code"] != "ok":
+    if prof["status"]["note"]:
         flags.append({"text": prof["status"]["note"], "tone": "warn"})
     return {"ref": ref, "kind": P.KIND, "kind_label": "上市产品", "name": prof["product"]["name"],
             "header": {"aliases": [{"text": n} for n in names], "ids": [{"label": "批准文号", "value": prof["product"]["approval_no"]}],
