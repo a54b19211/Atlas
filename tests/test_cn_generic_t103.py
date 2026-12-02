@@ -146,17 +146,31 @@ def test_restore_puts_the_batch_back_and_it_can_be_revoked_again():
     assert cg.restore_plan([orig, rv], {6: orig}, "OTHER", "测试", "t") == []  # 别的批次不碰
 
 
-def test_pairs_table_goes_back_to_before_and_forward_to_after():
-    after = {"cn_full": "甲片", "en_raw": "A", "source": "s", "source_record_id": "1", "cn_main": "甲", "status": "matched", "drug_object_id": "drug:a",
-             "anchor": "x", "reason": ""}
-    before = {**after, "status": "candidate", "drug_object_id": None}
-    key = ["甲片", "A", "s", "1"]
-    led = [{"key": key, "before": before, "after": after}, {"key": ["乙", "B", "s", "2"], "before": None, "after": {**after, "cn_full": "乙", "en_raw": "B", "source_record_id": "2"}}]
-    now = {("甲片", "A", "s", "1"): after, ("乙", "B", "s", "2"): led[1]["after"]}
-    plan = cg.pairs_ledger_plan(led, now, "before")
-    assert plan == [("upsert", before), ("delete", {"cn_full": "乙", "en_raw": "B", "source": "s", "source_record_id": "2"})]
-    assert cg.pairs_ledger_plan(led, {("甲片", "A", "s", "1"): {**after, "status": "pending_multi"}}, "before") == []  # 后来又被改过：不碰
-    assert cg.pairs_ledger_plan(led, {("甲片", "A", "s", "1"): before}, "after") == [("upsert", after), ("upsert", led[1]["after"])]
+def _name(cid, subject, cn, batch, **extra):
+    return _c(cid, subject, "drug.name_cn", {"name": cn, "official_name": cn + "片", "en": cn.upper(), "pair": {"source": "cde_hymlj", "record": f"r{cid}"},
+                                              "m61_batch": batch, **extra})
+
+
+def test_pairs_view_carries_the_batch_and_a_revoked_batch_drops_out_without_deleting_anything():
+    """对子表由说法派生（项目经理定：撤回只追加）：撤回这批是追加一条标 revoked 的中文名说法，视图里这对就没了；原来那条还在。"""
+    a, b = _name(1, "drug:a", "甲", "B1"), _name(2, "drug:b", "乙", "B2")
+    view = cg.pairs_view([a, b])
+    assert {(r["cn_main"], r["batch"], r["drug_object_id"]) for r in view} == {("甲", "B1", "drug:a"), ("乙", "B2", "drug:b")}
+    claims = [a, b]
+    for n, p in enumerate(cg.revoke_plan(claims, {}, "B1", "测试", "t"), 10):
+        claims.append(_c(n, p["subject_id"], p["predicate"], p["value"]))
+    assert [r["cn_main"] for r in cg.pairs_view(claims)] == ["乙"] and a in claims  # 撤回：只追加，原行不动
+    for n, p in enumerate(cg.restore_plan(claims, {1: a}, "B1", "测试", "t"), 20):
+        claims.append(_c(n, p["subject_id"], p["predicate"], p["value"]))
+    assert sorted(r["cn_main"] for r in cg.pairs_view(claims)) == ["乙", "甲"]  # 恢复：又算了
+    assert all(len(c) == 5 for c in claims) and len(claims) == 4
+
+
+def test_apply_never_updates_or_deletes_the_pairs_table():
+    import inspect
+
+    src = inspect.getsource(cg)
+    assert "INSERT INTO atlas_cn_pairs" not in src and "DELETE FROM atlas_cn_pairs" not in src and "UPDATE atlas_cn_pairs" not in src
 
 
 def test_keys_for_the_same_place():

@@ -11,7 +11,7 @@
   app.drug_cn     受理号对象上：{object_id, name, cn_main, via: cn_generic|en_generic, pair}；和 M45 的 app.drug 不一致另写 app.drug_diff
   reg.drug        四张名单（沿用 M20 的值，via 里多一个 cn_generic，agree 按所有非空的路算）；不一致写 reg.drug_diff
   drug.possibly_same  一个中文名对出两个不同的药：两边各一条，status=待人核（M60 的 same_drug 清单直接列）
-对子、状态、出处存在 atlas_cn_pairs（V063，可整张重建）。
+对子的当前视图由 drug.name_cn 说法派生（pairs_view；T1-03 起 --apply 不再写 atlas_cn_pairs 这张会改会删的表，表还在、空着）。
 
   python -m core_engine.cn_generic run [--apply] [--no-fabric]   默认只读预演（不写库），--apply 才写；--no-fabric 只用 atlas 里已有的对子表
   python -m core_engine.cn_generic report                         四张名单、受理号对到药的比例，没对上的按原因分类
@@ -756,15 +756,9 @@ def _batch_claims(conn, batch: str) -> list[dict]:
                                           {"s": subjects, "p": M61_PREDICATES}).mappings()]
 
 
-def _read_ledger(batch: str, ledger_dir: Path | None) -> list[dict]:
-    p = Path(ledger_dir or LEDGER_DIR) / f"{batch}.pairs.jsonl"
-    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
-
-
-def undo_batch(engine, batch: str, by: str = "", apply: bool = False, restore: bool = False, sample: int | None = None, seed: int = 20261202,
-               ledger_dir: Path | None = None) -> dict:
-    """revoke：按批次撤回这批写的中文名、受理号连药、名单连药、药对子和两种"对不上"（只追加），对子表照写前的样子还原。
-    restore（restore=True）：撤销那次撤回，原样再追加一遍，对子表照写成的样子再写。不带 --apply 只预演；--sample N --seed S 随机一小批（只管说法）。"""
+def undo_batch(engine, batch: str, by: str = "", apply: bool = False, restore: bool = False, sample: int | None = None, seed: int = 20261202) -> dict:
+    """revoke：按批次撤回这批写的中文名、受理号连药、名单连药、药对子和两种"对不上"，全是追加（对子的当前视图由中文名说法派生，跟着失效）。
+    restore（restore=True）：撤销那次撤回，原样再追加一遍。不带 --apply 只预演；--sample N --seed S 随机一小批。"""
     from core_engine.drug_identity import _now, random_batch
 
     if apply and not by.strip():
@@ -778,27 +772,18 @@ def undo_batch(engine, batch: str, by: str = "", apply: bool = False, restore: b
             plan = restore_plan(claims, _claims_of(conn, ids), batch, by.strip(), at)
         else:
             plan = revoke_plan(claims, _claims_of(conn, [(c["value"] or {}).get("m61_prior") for c in claims]), batch, by.strip(), at)
-        ledger = _read_ledger(batch, ledger_dir)
-        table = pairs_ledger_plan(ledger, _pair_rows(conn) if ledger else {}, "after" if restore else "before")
     total = len(plan)
     plan = [p for _, p in random_batch([(f"{p['subject_id']}|{p['predicate']}|{n}", p) for n, p in enumerate(plan)], sample, seed)]
     added = 0
-    if apply and (plan or table):
+    if apply and plan:
         with engine.begin() as conn:
             conn.execute(text("SET LOCAL statement_timeout = '600s'"))
             for p in plan:
                 conn.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method, version_id, quote) VALUES (:s, :p, CAST(:v AS jsonb), :m, NULL, :q)"),
                              {"s": p["subject_id"], "p": p["predicate"], "v": json.dumps(p["value"], ensure_ascii=False), "m": p["method"], "q": p["quote"][:300]})
                 added += 1
-            if not sample:  # 对子表跟着整批动；随机一小批时只动说法
-                for op, row in table:
-                    if op == "delete":
-                        conn.execute(text("DELETE FROM atlas_cn_pairs WHERE cn_full=:cn_full AND en_raw=:en_raw AND source=:source AND source_record_id=:source_record_id"), row)
-                    else:
-                        conn.execute(text(UPSERT_PAIR), row)
     return {"batch": batch, "action": "restore" if restore else "revoke", "claims_total": total, "claims_this_run": len(plan),
-            "by_predicate": dict(Counter(p["predicate"] for p in plan)), "pairs_table": dict(Counter(op for op, _ in table)), "ledger_rows": len(ledger),
-            "claims_added": added, "dry_run": not apply, "sample": sample, "seed": seed}
+            "by_predicate": dict(Counter(p["predicate"] for p in plan)), "claims_added": added, "dry_run": not apply, "sample": sample, "seed": seed}
 
 
 def batches(engine) -> dict:
@@ -824,71 +809,24 @@ def ensure_drug(conn, oid: str, key: str, name: str) -> bool:
     return not exists
 
 
-LEDGER_DIR = Path("/data/atlas-audit/m61-batches")  # 对子表每批写入前后的样子（按批次撤回对子表时照它还原）
-PAIR_COLS = ("cn_full", "cn_main", "salt", "forms", "en_raw", "en_key", "en_alias", "source", "source_record_id", "version_id", "quote", "status",
-             "drug_object_id", "anchor", "reason")
-PAIR_KEY = ("cn_full", "en_raw", "source", "source_record_id")
-UPSERT_PAIR = ("INSERT INTO atlas_cn_pairs (cn_full, cn_main, salt, forms, en_raw, en_key, en_alias, source, source_record_id, version_id, quote, status, "
-               "drug_object_id, anchor, reason) VALUES (:cn_full, :cn_main, :salt, CAST(:forms AS jsonb), :en_raw, :en_key, CAST(:en_alias AS jsonb), :source, "
-               ":source_record_id, :version_id, :quote, :status, :drug_object_id, :anchor, :reason) ON CONFLICT (cn_full, en_raw, source, source_record_id) DO UPDATE "
-               "SET cn_main=EXCLUDED.cn_main, salt=EXCLUDED.salt, forms=EXCLUDED.forms, en_key=EXCLUDED.en_key, en_alias=EXCLUDED.en_alias, "
-               "version_id=EXCLUDED.version_id, quote=EXCLUDED.quote, status=EXCLUDED.status, drug_object_id=EXCLUDED.drug_object_id, anchor=EXCLUDED.anchor, "
-               "reason=EXCLUDED.reason, last_seen=CURRENT_DATE")
-
-
-def _pair_rows(conn) -> dict[tuple, dict]:
-    """对子表现在的样子：唯一键 → 一行（forms、en_alias 是 JSON 文本，和写入时同一个样子）。"""
-    out = {}
-    for r in conn.execute(text(f"SELECT {', '.join(PAIR_COLS)} FROM atlas_cn_pairs")).mappings():
-        d = dict(r)
-        d["forms"], d["en_alias"] = json.dumps(d["forms"], ensure_ascii=False), json.dumps(d["en_alias"], ensure_ascii=False)
-        out[tuple(d[k] for k in PAIR_KEY)] = d
+def pairs_view(claims: list[dict]) -> list[dict]:
+    """对子的"当前视图"（T1-03，项目经理定：对子表由说法派生，不再另写一张会改会删的表）：每条 drug.name_cn 说法就是一对官方中英文名
+    （带批次号 m61_batch、出处来源和记录号）。同一位置取最新一条，撤回了的（revoked）不算，恢复了的又算。纯函数。"""
+    out = []
+    for c in latest_by_key([c for c in claims if c["predicate"] == "drug.name_cn"]).values():
+        v = c["value"] or {}
+        if v.get("revoked"):
+            continue
+        pair = v.get("pair") or {}
+        out.append({"cn_full": v.get("official_name"), "cn_main": v.get("name"), "en_raw": v.get("en"), "source": pair.get("source"),
+                    "source_record_id": pair.get("record"), "drug_object_id": c["subject_id"], "status": "matched", "batch": v.get("m61_batch"),
+                    "route": v.get("route") or "main"})
     return out
 
 
-def write_pairs_table(conn, groups: dict, prepared: list[dict], batch: str | None = None, ledger_dir: Path | None = None) -> int:
-    """对子表是派生表（V063：可整张重建），按唯一键写入。带 batch 时，写之前把这批要碰的行原来的样子、写成的样子记进 ledger_dir/<批次>.pairs.jsonl：
-    按批次撤回时照"原来的样子"还原（原来没有就删掉这行），恢复时照"写成的样子"再写一遍。说法（claims）那边是只追加的撤回。"""
-    rows, seen = [], set()
-    where = {id(p): g for g in groups.values() for p in g["pairs"]}
-    for p in prepared:
-        g = where.get(id(p))
-        status = p["skip"] if p["skip"] else (g or {}).get("status", "unresolved")
-        k = (p["cn"], p["en"], p["source"], p["record"])
-        if k in seen:
-            continue
-        seen.add(k)
-        rows.append({"cn_full": p["cn"], "cn_main": (g or {}).get("main") or p["cn_info"]["main"], "salt": p["cn_info"]["salt"], "forms": json.dumps(p["cn_info"]["forms"], ensure_ascii=False),
-                     "en_raw": p["en"], "en_key": p["en_info"]["key"], "en_alias": json.dumps([p["en_alias"]] if p.get("en_alias") else [], ensure_ascii=False),
-                     "source": p["source"], "source_record_id": p["record"], "version_id": p.get("version_id"), "quote": (p.get("quote") or "")[:500], "status": status,
-                     "drug_object_id": (g or {}).get("object_id"), "anchor": (g or {}).get("anchor"), "reason": (g or {}).get("reason") or p["skip"]})
-    if rows and batch:
-        before = _pair_rows(conn)
-        d = Path(ledger_dir or LEDGER_DIR)
-        d.mkdir(parents=True, exist_ok=True)
-        with (d / f"{batch}.pairs.jsonl").open("w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps({"key": [r[k] for k in PAIR_KEY], "before": before.get(tuple(r[k] for k in PAIR_KEY)), "after": r}, ensure_ascii=False) + "\n")
-    if rows:
-        conn.execute(text(UPSERT_PAIR), rows)
-    return len(rows)
-
-
-def pairs_ledger_plan(entries: list[dict], now: dict[tuple, dict], to: str) -> list[tuple[str, dict]]:
-    """对子表按批次撤回（to=before）或恢复（to=after）要做的事：只动现在还是"另一头样子"的行（后来又被别的批次改过的不碰）。
-    返回 [(upsert|delete, 行)]。纯函数。"""
-    other = "after" if to == "before" else "before"
-    cmp = ("cn_main", "status", "drug_object_id", "anchor", "reason")
-    plan = []
-    for e in entries:
-        cur, want, was = now.get(tuple(e["key"])), e[to], e[other]
-        if (cur is None) != (was is None) or (cur and any(cur.get(k) != was.get(k) for k in cmp)):
-            continue
-        if want is None:
-            plan.append(("delete", dict(zip(PAIR_KEY, e["key"], strict=True))))
-        else:
-            plan.append(("upsert", want))
-    return plan
+def read_pairs_view(conn) -> list[dict]:
+    rows = conn.execute(text("SELECT claim_id, subject_id, predicate, value, method FROM atlas_claims WHERE predicate = 'drug.name_cn'")).mappings()
+    return pairs_view([dict(r) for r in rows])
 
 
 def write_drug_claims(conn, groups: dict, batch: str | None = None, with_pairs: bool = True, full: dict | None = None) -> dict:
@@ -1034,7 +972,7 @@ def subclass_of(g: dict) -> str:
 
 def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: int | None = None, seed: int = 20261202,
         spot_out: str | None = None, ok_extra: set | None = None, subclasses: set | None = None, batch: str | None = None,
-        by: str = "", keep: dict | None = None, ledger_dir: Path | None = None, salt_parent: Path | None = None) -> dict:
+        by: str = "", keep: dict | None = None, salt_parent: Path | None = None) -> dict:
     """subclasses：只写这些小类（抽检过门的）；别的小类这一遍当候选，不写、不连；纯英文名那条路在 EN_SUBCLASS 里才开。空＝全部（旧口径）。
     --apply 要带 by（谁执行的）；batch 是这次写入的批次号（不给就按时间生成），写进每条说法，按批次撤回、恢复靠它（revoke / restore 命令）。
     keep：给抽检用，把组、查找表、现有药对象留下来。"""
@@ -1052,7 +990,8 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: 
         if ok_extra:  # 预演用：假设这些药对象已经认上了（比如抽检过关的小类转自动连以后）
             existing["ok"] |= set(ok_extra)
         xx = read_xxgk_names(conn)
-        stored = [dict(r._mapping) for r in conn.execute(text("SELECT cn_full AS cn, en_raw AS en, source, source_record_id AS record, version_id, quote FROM atlas_cn_pairs WHERE source <> 'cde_xxgk'"))] if not fabric else []
+        stored = [{"cn": r["cn_full"], "en": r["en_raw"], "source": r["source"], "record": r["source_record_id"], "version_id": None, "quote": ""}
+                  for r in read_pairs_view(conn) if r["source"] in ("cde_ctr", "cde_hymlj")] if not fabric else []  # --no-fabric：只用已写上、没撤回的对子
     pairs = (read_fabric_pairs(records) if fabric else stored) + bracket_pairs(xx)
     prepared = [prepare(p, cfg) for p in pairs]
     resolver = M52Resolver(idx, m52cfg, words)
@@ -1102,7 +1041,6 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: 
     with engine.begin() as conn:
         conn.execute(text("SET LOCAL statement_timeout = '600s'"))
         if apply:
-            out["pairs_rows"] = write_pairs_table(conn, groups, prepared, batch, ledger_dir or LEDGER_DIR)
             out["drug_claims"] = write_drug_claims(conn, groups, batch, with_pairs=subclasses is None, full=full)
         out["applications"] = link_applications(conn, lookup, apply, batch)
         if apply:
@@ -1214,8 +1152,8 @@ def report(engine) -> dict:
             "SELECT subject_id FROM (SELECT DISTINCT ON (subject_id, predicate, value->>'object_id') subject_id, value FROM atlas_claims "
             "WHERE predicate IN ('app.drug','app.drug_cn') ORDER BY subject_id, predicate, value->>'object_id', claim_id DESC) t WHERE NOT (value ? 'revoked')"))}
         pairs = {}
-        for r in conn.execute(text("SELECT cn_main, status FROM atlas_cn_pairs")):
-            pairs.setdefault(r.cn_main, set()).add(r.status)
+        for r in read_pairs_view(conn):  # 对子的当前视图（中文名说法派生，撤回了的不算）
+            pairs.setdefault(r["cn_main"], set()).add(r["status"])
         reasons = Counter()
         for sid, name in names.items():
             if sid in with_drug:
@@ -1271,22 +1209,20 @@ def main(argv=None) -> int:
     ap.add_argument("--subclasses", help="run：只写这些小类（逗号分隔，抽检过门的），如 cn_generic/cde_hymlj,cn_generic/en_generic")
     ap.add_argument("--batch", help="run --apply：这次写入的批次号（不给按时间生成）；revoke/restore：要撤回、恢复的批次")
     ap.add_argument("--by", default="", help="--apply 时必填：谁执行的")
-    ap.add_argument("--ledger-dir", help="对子表写前写后的样子存哪（默认 /data/atlas-audit/m61-batches）")
     ap.add_argument("--salt-parent", help="乙类用的\"盐→母体\"对应文件（ops/chembl_salt_parent.py 导出；默认 /data/reference/chembl/salt_parent_chembl37.json）")
     args = ap.parse_args(argv)
     eng = get_engine()
-    ledger = Path(args.ledger_dir) if args.ledger_dir else None
     sp = Path(args.salt_parent) if args.salt_parent else None
     try:
         if args.command == "run":
             out = run(eng, apply=args.apply, fabric=not args.no_fabric, sample=args.sample, seed=args.seed if args.sample else 20261202, spot_out=args.spot_out,
-                      subclasses=set(args.subclasses.split(",")) if args.subclasses else None, batch=args.batch, by=args.by, ledger_dir=ledger, salt_parent=sp)
+                      subclasses=set(args.subclasses.split(",")) if args.subclasses else None, batch=args.batch, by=args.by, salt_parent=sp)
         elif args.command == "spot":
             out = spot(eng, args.sample or 200, args.seed, args.out, fabric=not args.no_fabric, salt_parent=sp)
         elif args.command in ("revoke", "restore"):
             if not args.batch:
                 raise ValueError("要带 --batch（哪一批）")
-            out = undo_batch(eng, args.batch, args.by, args.apply, args.command == "restore", args.sample, args.seed, ledger)
+            out = undo_batch(eng, args.batch, args.by, args.apply, args.command == "restore", args.sample, args.seed)
         elif args.command == "batches":
             out = batches(eng)
         elif args.command == "report":
