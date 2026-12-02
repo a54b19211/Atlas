@@ -574,6 +574,13 @@ def name_gate_dose_stripped(name: str) -> str:
 
 
 # ── 等人核清单 ────────────────────────────────────────────────────────
+
+def _note(text, name):
+    """The program's note on a list card in plain words, as the teacher's panel shows it (drug_panels.program_note)."""
+    from core_engine.drug_panels import program_note  # 晚导入：drug_panels 读 evidence，避免循环
+
+    return program_note(text, name) if text else text
+
 def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     """三类待判断：模型判成中国但标了要复核且无复核结论的公司；最新一条 drug.possibly_same 仍是"待人核"的药对（两边只算一对）；
     最新一条 drug.name_check 是 unsure 且没被人复核过的药。每行带涉及的试验登记号（最多 200 个）和 trials 个数，
@@ -651,13 +658,13 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             rows.append(r)
     if kind in (None, "not_drug_name"):
         for u in unsure:
-            rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, u["reason"] or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
+            rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, _note(u["reason"], u["name"]) or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
     link_rows = []
     batch = teacher_batch()
     only_teacher = {x["object_id"]: x for x in batch.get("items", [])}
     if kind in (None, "drug_link"):
         for g in groups:
-            r = row("drug_link", g["object_id"], g["name"], None, None, g["reason"][:300], g["ncts"])
+            r = row("drug_link", g["object_id"], g["name"], None, None, (_note(g["reason"], g["name"]) or "")[:300], g["ncts"])
             r.update({"tier": g["tier"], "tier_label": TIER_LABEL[g["tier"]], "spelling": g["spelling"], "objects_n": g["objects_n"],
                       "follow_n": g["objects_n"] - 1, "follow_text": f"确认后，同写法的另外 {g['objects_n'] - 1} 个药对象跟着连" if g["objects_n"] > 1 else "只有这一个写法",
                       "candidate_name": g["candidate_name"], "over_revoked": g["over_revoked"], "subclass": g["subclass"]})
