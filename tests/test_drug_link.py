@@ -27,7 +27,7 @@ def identity(c, oid, reason="转人工：带剂量的写法", **extra):
 def world(engine):  # noqa: F811
     with engine.begin() as c:
         for f in ("V029__skeleton.sql", "V031__drug_identity.sql", "V066__review_submissions_labels.sql", "V067__review_evidence_reasons.sql",
-                  "V068__review_assignments.sql", "V069__m69_drug_link_kinds.sql", "V071__review_page_redesign.sql"):
+                  "V068__review_assignments.sql", "V069__m69_drug_link_kinds.sql", "V070__judgment_kinds_choices.sql", "V071__review_page_redesign.sql"):
             c.exec_driver_sql((VERS / f).read_text(encoding="utf-8"))
         c.execute(text("INSERT INTO atlas_skeleton_versions (version_id, name, version, dataset_doi, license, status) VALUES (1, 'OptimusKG', '3.2', 'x', 'x', 'active')"))
         nodes = [("CHEMBL940", "drug", "chembl", "CHEMBL940", "GABAPENTIN"), ("GENE1", "gene", "ncbi", "1", "CACNA2D1"), ("DIS1", "disease", "mondo", "1", "neuropathic pain")]

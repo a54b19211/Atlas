@@ -16,6 +16,7 @@ from core_engine import submissions as S
 
 V066 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V066__review_submissions_labels.sql"
 V067 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V067__review_evidence_reasons.sql"
+V070 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V070__judgment_kinds_choices.sql"
 V071 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V071__review_page_redesign.sql"
 V068 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V068__review_assignments.sql"
 A, B = "drug:dev_code:A", "drug:dev_code:B"
@@ -38,9 +39,8 @@ def world(engine):  # noqa: F811
         c.exec_driver_sql(V066.read_text(encoding="utf-8"))
         c.exec_driver_sql(V067.read_text(encoding="utf-8"))
         c.exec_driver_sql(V068.read_text(encoding="utf-8"))
+        c.exec_driver_sql(V070.read_text(encoding="utf-8"))
         c.exec_driver_sql(V071.read_text(encoding="utf-8"))
-        # V070（M69 第二段）才放宽 choice 约束；这里先在测试库里放宽，才能测“依据不够”
-        c.exec_driver_sql("ALTER TABLE judgment_submissions DROP CONSTRAINT IF EXISTS judgment_submissions_choice_check; ALTER TABLE judgment_submissions ADD CONSTRAINT judgment_submissions_choice_check CHECK (choice IN ('unsure','not_drug','none_of_these','insufficient'))")
         obj(c, ORG, "org", "Alpha Pharma")
         c.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, needs_review) VALUES ('alpha pharma', 'Alpha Pharma', 'CN', 'model', TRUE)"))
         for d in "AB":
