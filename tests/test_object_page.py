@@ -138,3 +138,12 @@ def test_m61_links_say_ai_checked_never_human(monkeypatch):
     assert label in ("AI 抽检通过、待老师复看", "老师复看通过") and "人核" not in label
     assert op.method_label("registry", {"via": ["cn_generic"], "name": "制霉菌素口服混悬液", "m61_batch": "m61-20261203b"}, "reg.drug") == label
     assert op.label_of("app.drug_cn") == ("中文通用名对上的药", "受理") and op.label_of("drug.name_cn") == ("中文名", "药")
+
+
+
+def test_trial_extra_fields_in_chinese_without_codes():
+    assert op.render("trial.sponsor_class", {"class": "INDUSTRY"}) == "企业"
+    assert op.render("trial.sponsor_class", "INDIV") == "个人"
+    got = op.render("trial.condition_ancestors", [{"mesh": "D003920", "term": "Diabetes Mellitus"}, {"mesh": "D008659", "term": "Metabolic Diseases"}])
+    assert got == "Diabetes Mellitus、Metabolic Diseases" and "D00" not in got
+    assert op.label_of("trial.sponsor_class") == ("申办方类型", "试验")

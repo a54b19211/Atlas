@@ -37,7 +37,8 @@ PREDICATES = {
     "trial.phase": ("试验阶段", "试验"), "trial.status": ("试验状态", "试验"), "trial.sponsor": ("申办方", "试验"),
     "trial.studies": ("研究的药", "试验"), "trial.test_drugs": ("试验药", "试验"), "trial.conditions": ("适应症", "试验"),
     "trial.first_posted": ("首次公布日", "试验"), "trial.site_countries": ("试验点所在国家", "试验"),
-    "trial.first_phase3": ("疑似首个三期", "试验"), "trial.drug_aliases": ("药的别名写法", "试验"),
+    "trial.first_phase3": ("疑似首个三期", "试验"), "trial.condition_ancestors": ("适应症的上级类目", "试验"),
+    "trial.sponsor_class": ("申办方类型", "试验"), "trial.drug_aliases": ("药的别名写法", "试验"),
     "app.accept_date": ("受理日期", "受理"), "app.apply_type": ("申请类型", "受理"), "app.companies": ("申请公司", "受理"),
     "app.drug": ("对应的药", "受理"), "app.drug_name": ("药品名称", "受理"), "app.drug_type": ("药品类型", "受理"),
     "app.implied_license": ("默示许可", "受理"), "app.reg_class": ("注册分类", "受理"),
@@ -136,6 +137,17 @@ def _valid_text(v) -> str:
     return f"；生效：起 {one(v.get('from'))}，止 {one(v.get('to'))}"
 
 
+SPONSOR_CLASS_ZH = {"INDUSTRY": "企业", "NIH": "美国国立卫生研究院", "FED": "美国联邦机构", "OTHER_GOV": "其他政府机构", "INDIV": "个人",
+                    "NETWORK": "协作网", "OTHER": "其他", "UNKNOWN": "不明", "AMBIG": "不明"}
+
+
+def _terms_only(value) -> str:
+    """适应症上级类目：只写病名，不写类目编号。"""
+    items = value if isinstance(value, list) else (value.get("ancestors") or value.get("items") or []) if isinstance(value, dict) else []
+    names = [str(i.get("term") or i.get("name") or "") for i in items if isinstance(i, dict)]
+    return "、".join(dict.fromkeys(n for n in names if n)) or "（没有）"
+
+
 def _render_org(predicate: str, value: dict) -> str | None:
     if value.get("status") == "revoked":
         return "已撤销"
@@ -186,6 +198,11 @@ def render(predicate: str, value) -> str:
         return COUNTRY.get(code.upper(), code or "未知")
     if predicate == "trial.test_drugs" and isinstance(value, dict):
         return "、".join(d.get("name", "") for d in value.get("drugs", []) if isinstance(d, dict)) or "（无）"
+    if predicate == "trial.sponsor_class":
+        code = str((value.get("class") if isinstance(value, dict) else value) or "").upper()
+        return SPONSOR_CLASS_ZH.get(code, "不明")
+    if predicate == "trial.condition_ancestors":
+        return _terms_only(value)
     if predicate in PREDICATES and predicate.startswith("org.") and isinstance(value, dict):
         got = _render_org(predicate, value)
         if got is not None:
