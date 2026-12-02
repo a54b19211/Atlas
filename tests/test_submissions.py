@@ -386,3 +386,13 @@ def test_the_case_space_hyphen_reason_holds_only_when_the_writings_are_the_same_
         obj(c, "drug:dev_code:hrs1", "drug", "hrs 1")
         trial(c, "NCT09", sponsor=ORG, drugs=["drug:dev_code:HRS-1", "drug:dev_code:hrs1"], conds=["X"], phase=["PHASE1"], quote="HRS-1")
     assert sub_drug(world, a="drug:dev_code:HRS-1", b="drug:dev_code:hrs1", reason="case_space_hyphen")["status"] == "pending_teacher"
+
+
+def test_the_listing_note_is_found_even_when_the_mirror_claim_of_a_revoked_judgment_is_the_latest(world):
+    from core_engine import evidence as E
+
+    with world.begin() as c:  # 撤销后另一个方向留下一条没有说明的“已撤销”，是最新的一条
+        c.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method) VALUES (:s, 'drug.possibly_same', CAST(:v AS jsonb), 'reviewed')"),
+                  {"s": B, "v": json.dumps({"object_id": A, "status": "已撤销", "restored_by": 1})})
+    a, b = E.for_refs([A, B], engine=world)["evidence"]
+    assert a["origin"] == "写法差一个字" and b["origin"] == "写法差一个字"

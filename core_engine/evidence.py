@@ -88,8 +88,8 @@ def split_origin(text_: str | None, names: list[str | None]) -> list[str | None]
 def pair_origin(conn, a: str, b: str) -> str | None:
     """两个药对象同一对的待核说明（drug.possibly_same 最新一条）。"""
     return conn.execute(text(
-        "SELECT value->>'evidence' FROM atlas_claims WHERE predicate = 'drug.possibly_same' AND ((subject_id = :a AND value->>'object_id' = :b) "
-        "OR (subject_id = :b AND value->>'object_id' = :a)) ORDER BY claim_id DESC LIMIT 1"), {"a": a, "b": b}).scalar()
+        "SELECT value->>'evidence' FROM atlas_claims WHERE predicate = 'drug.possibly_same' AND value->>'status' = '待人核' "
+        "AND ((subject_id = :a AND value->>'object_id' = :b) OR (subject_id = :b AND value->>'object_id' = :a)) ORDER BY claim_id DESC LIMIT 1"), {"a": a, "b": b}).scalar()
 
 
 def identity_reason(conn, ref: str) -> str | None:
