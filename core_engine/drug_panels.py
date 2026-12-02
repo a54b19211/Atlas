@@ -50,7 +50,7 @@ def program_note(text_, name=None):
             return "写法里有多个药写在一起，程序不自动认，请人判"
         return f"名字不像一个具体的药名（{why}），程序不自动认，请人判"
     if "对上不止一个药" in t:
-        return "写法带了剂量，程序没认出来，请人判" if dosed else "名字在公开库里对上了不止一个药，程序分不清，请人判"
+        return "写法带了剂量，程序没认出来，请人判" if dosed else "同一个名字对上了不止一个药，程序没法自己选，请人判"
     if t.startswith("没有对上骨架、公开库或已有的药"):
         return "程序在公开库里没找到对得上的药，请人判"
     for a, b in (("hard_id_public", "公开库编号"), ("hard_id", "编号类"), ("skeleton", "底图"), ("step=pending_spot_check", "抽检还没过")):

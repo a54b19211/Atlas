@@ -115,3 +115,11 @@ def test_same_drug_cells_are_chinese_and_ids_are_public_only(world):
         r = rows(DP.same_drug_panel(c, A, B))
     assert sorted(r["phase"]["a"]["values"]) == ["三期", "二期"] and r["ids"]["a"]["values"] == ["没有公开库编号"]
     assert DP._ids_zh("x", "dev_code", {"node": "CHEMBL1", "ncit": "C1"}) == ["NCIt 编号 C1", "ChEMBL 编号 CHEMBL1"]
+
+
+def test_ambiguous_match_without_dose_never_says_dose():
+    from core_engine.drug_panels import program_note as pn_
+
+    got = pn_("同一个库（skeleton）里对上不止一个药，转人工", "Pembrolizumab")
+    assert got == "同一个名字对上了不止一个药，程序没法自己选，请人判" and "剂量" not in got
+    assert "剂量" in pn_("同一个库（skeleton）里对上不止一个药，转人工", "Pembrolizumab 200 mg")
