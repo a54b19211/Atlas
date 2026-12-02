@@ -62,6 +62,10 @@ PREDICATES = ("product.alias", "product.dosage_form", "product.strength", "produ
 BATCH, RETRACT, RESTORE = "product.batch", "product.retracted", "product.restored"
 SITE_UNSPLIT = "分不开"  # 只有企业名、没有场地编号和地址：同名企业的几个厂区分不开，不硬拆
 
+# 来路五档（《10》第五节，靠前的优先）：每条关系、每行出处都标一档；说法里存代码，页面显示中文档名
+ORIGIN = {"human": "人核过", "licensed": "授权数据", "official": "官方栏目原样", "public_db": "公开库收录", "rule": "模型或规则判定（只是候选）"}
+SKELETON_IN, SKELETON_OUT, SKELETON_UNSURE = "骨架内", "骨架外", "还没认准，不知在不在底图"
+
 NO_VALUE = re.compile(r"[\s/／\-—－–_·.。无暂]*")  # 目录集里“没有”的写法：/、----、————、无、暂无
 MULTI_NO = re.compile(r"[;；,，、]")
 EN_SPLIT = re.compile(r"\s*(?:,|，|/|\+|\band\b|\bwith\b|\bplus\b)\s*", re.I)
@@ -117,6 +121,29 @@ def en_parts(name_en: str, n: int) -> list[str] | None:
 
 def brand_keys(extra: dict) -> set[str]:
     return {k for k in (objects.normalize_name(real(extra.get("brand_en"))), objects.normalize_name(real(extra.get("brand_cn")))) if k}
+
+
+def link_origin(oid: str, ident: dict) -> str | None:
+    """已连上的药对象，这条关系的来路：人核过 / 公开库收录。"""
+    st = ident.get(oid) or {}
+    if st.get("method") == "reviewed":
+        return "human"
+    return "public_db" if usable(oid, ident)[0] else None
+
+
+def skeleton_state(oid: str, ident: dict) -> str | None:
+    """这个药对象在不在底图（OptimusKG）里（《10》：底图里没有的药标“骨架外”）。认药没认准的不下结论。"""
+    st = ident.get(oid)
+    if not st:
+        return None
+    a = st.get("anchor") or {}
+    if a.get("type") == "object" and a.get("object_id") in ident and a.get("object_id") != oid:
+        return skeleton_state(a["object_id"], {k: v for k, v in ident.items() if k != oid})
+    if a.get("type") == "skeleton":
+        return SKELETON_IN
+    if st.get("status") == "new" or a.get("type") in ("ncit", "chembl", "drugbank", "new"):
+        return SKELETON_OUT
+    return SKELETON_UNSURE
 
 
 # ── 认药状态 → 能不能用 ───────────────────────────────────────────────
@@ -220,6 +247,7 @@ def plan_record(item: dict, ident: dict, batch: str) -> dict:
     source_date = (pub.get("value") if isinstance(pub, dict) else pub) or None
 
     def claim(pred: str, value: dict, col: str, raw: str, event_date=None) -> dict:
+        value = {"origin": "official", **value}  # 目录集栏目原样；成分格的来路在 ingredient_slots 里另定
         return {"subject_id": oid, "predicate": pred, "value": {**value, "at": COL[col], "batch": batch}, "method": "registry",
                 "version_id": vid, "quote": f"{COL[col]}：{raw}", "event_date": event_date, "source_date": source_date}
 
@@ -238,6 +266,9 @@ def plan_record(item: dict, ident: dict, batch: str) -> dict:
                                                      "site": SITE_UNSPLIT, **unknown},
                             "manufacturer", e["manufacturer"]))
     for s in ingredient_slots(e, ident):
+        ref = s.get("object_id") or (s.get("candidate_refs") or [None])[0]
+        s["origin"] = (link_origin(s["object_id"], ident) if s["link"] == "linked" else "rule" if s.get("found_by") else "official")
+        s["skeleton"] = skeleton_state(ref, ident) if ref else None
         claims.append(claim("product.ingredient", {**s, "valid_from": None, "valid_to": None}, "ingredient", e.get("ingredient") or s["written"]))
     obj = {"object_id": oid, "kind": KIND, "id_scheme": SCHEME, "id_value": nos[0], "name": name}
     return {**rec, "skip": None, "object": obj, "claims": claims, "approval_no": nos[0], "url": item.get("source_url"), "title": item.get("title")}
@@ -372,7 +403,8 @@ def context_for(conn, plan: dict, items: list[dict], ident: dict) -> dict:
             if c["subject_id"] == p["object_id"] and c["predicate"] == "product.alias" and c["value"]["kind"].startswith("商品名"):
                 keys.add(objects.normalize_name(c["value"]["text"]))
         brands[p["object_id"]] = brand_objects(conn, keys)
-    return {"drugs": {o: {"name": names.get(o, o.split(":")[-1]), **{k: v for k, v in (ident.get(o) or {}).items() if k in ("status", "audit")}} for o in drugs},
+    return {"drugs": {o: {"name": names.get(o, o.split(":")[-1]), **{k: v for k, v in (ident.get(o) or {}).items() if k in ("status", "audit", "method")},
+                          "anchor_type": ((ident.get(o) or {}).get("anchor") or {}).get("type")} for o in drugs},
             "sources": {v: {"title": i.get("title") or "", "url": i.get("source_url"), "published_at": (i.get("source_published_at") or {}).get("value")
                             if isinstance(i.get("source_published_at"), dict) else i.get("source_published_at"), "first_seen_at": i.get("first_seen_at")}
                         for v, i in by_vid.items()},

@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from core_engine import products as P
 
-VERSION = {"产品.档案": "3", "成分.产品列表": "2"}
+VERSION = {"产品.档案": "4", "成分.产品列表": "3"}
 STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认准", "ambiguous": "撞到多个候选请选"}
 NOT_OPEN = "这个历史口径还没开放"
 CATALOG_FULLY_LOADED = False  # 目录集整批进对象册（阶段 2）以后改成 True，成分.产品列表 才可能报“正常”
@@ -127,8 +127,8 @@ class PreviewSource:
 
     def drugs(self, oids):
         known = self.ctx.get("drugs") or {}
-        ident = {o: {"status": d.get("status"), "audit": d.get("audit"), "anchor": {"type": "skeleton"} if d.get("status") == "matched" else {}}
-                 for o, d in known.items()}
+        ident = {o: {"status": d.get("status"), "audit": d.get("audit"), "method": d.get("method"),
+                     "anchor": {"type": d.get("anchor_type") or ("skeleton" if d.get("status") == "matched" else None)}} for o, d in known.items()}
         return {o: {"name": known[o]["name"], "ident": ident} for o in oids if o in known}
 
     def brand_objects(self, ref, keys):
@@ -195,20 +195,27 @@ def product_profile(ref: str, business_date: str | None = None, known_date: str 
             # 按今天算：写入时连上的，今天认药状态变了（被撤成候选），这里也改报缺关联
             still = bool(oid) and oid in drugs and P.usable(oid, drugs[oid]["ident"])[0] == oid
             linked = v.get("link") == "linked" and still
+            idn = lambda r: (drugs.get(r) or {}).get("ident") or {}  # noqa: E731
             cands = [{"ref": r, "name": drugs.get(r, {}).get("name") or r.split(":")[-1], "found_by": v.get("found_by") or "",
-                      "state": v.get("candidate_state") or ""} for r in (v.get("candidate_refs") or ([oid] if oid else []))]
+                      "state": v.get("candidate_state") or "", "origin": P.ORIGIN["rule"] if v.get("found_by") else P.ORIGIN["official"],
+                      "skeleton": P.skeleton_state(r, idn(r))} for r in (v.get("candidate_refs") or ([oid] if oid else []))]
             row = {"section": "成分", "label": f"成分 {v['pos']}/{v['of']}" if v.get("of", 1) > 1 else "成分", "text": v["written"],
                    "en": v.get("en"), "nature": "事实", "valid": _valid(v), "source": s, "link": "已连上" if linked else "缺关联"}
             if linked:
-                row.update(ref=oid, linked_name=drugs[oid]["name"], basis=v.get("basis"))
+                row.update(ref=oid, linked_name=drugs[oid]["name"], basis=v.get("basis"), origin=P.ORIGIN[P.link_origin(oid, drugs[oid]["ident"])],
+                           skeleton=P.skeleton_state(oid, drugs[oid]["ident"]))
             else:
+                # 没连上：有规则候选的，这一格的来路是“模型或规则判定（只是候选）”；没有候选的只剩原件写的成分名
+                row["origin"] = P.ORIGIN["rule"] if v.get("found_by") else P.ORIGIN["official"]
                 reason = v.get("reason") or "写入时连上的药对象，今天的认药状态变了，待重核"
                 row.update(reason=reason, candidates=cands)
             rows.append(row)
+    for r in rows:  # 批文、名字、属性、持有人、生产企业：目录集栏目原样
+        r.setdefault("origin", P.ORIGIN["official"])
     rows.sort(key=lambda r: SECTION_ORDER.index(r["section"]))
     brands = {P.objects.normalize_name(r["text"]) for r in rows if r["section"] == "名字" and r["label"].startswith("商品名")}
     clues = [{"text": f"库里有一个药对象叫“{b['name']}”，名字是本产品的商品名写法：按设计应归到本产品的别名，不当成分", "ref": b["object_id"],
-              "nature": "线索", "note": CLUE} for b in src.brand_objects(ref, brands)]
+              "nature": "线索", "note": CLUE, "origin": P.ORIGIN["rule"]} for b in src.brand_objects(ref, brands)]
     ing = [r for r in rows if r["section"] == "成分"]
     missing = [r for r in ing if r["link"] == "缺关联"]
     total = {"清单行数": len(rows), "成分": len(ing), "已连上的成分（不重复的药对象）": len({r["ref"] for r in ing if r.get("ref")}),
@@ -242,7 +249,8 @@ def _slots(claims: list[dict], smap: dict) -> list[dict]:
                 value = "已通过" if CONSISTENCY_PASSED in c["value"]["text"] else None
             elif c is not None:
                 value = c["value"]["text"]
-            items.append({"name": name, "value": value or "未知", "source": _source(c, smap) if value else None})
+            items.append({"name": name, "value": value or "未知", "source": _source(c, smap) if value else None,
+                          "origin": P.ORIGIN["official"] if value else None})
         out.append({"direction": d, "slots": items})
     return out
 
@@ -274,7 +282,8 @@ def ingredient_products(drug_ref: str, business_date: str | None = None, known_d
                      "dosage_form": "、".join(v["text"] for v in pick("product.dosage_form")) or "未知",
                      "strength": "、".join(v["text"] for v in pick("product.strength")) or "未知",
                      "holders": [v["name"] for v in pick("product.holder")], "manufacturers": [v["name"] for v in pick("product.manufacturer")],
-                     "combo": len(ing) > 1, "nature": "事实", "basis": mine[0]["value"].get("basis"), "source": _source(mine[0], smap)})
+                     "combo": len(ing) > 1, "nature": "事实", "basis": mine[0]["value"].get("basis"), "source": _source(mine[0], smap),
+                     "origin": P.ORIGIN[P.link_origin(drug_ref, d["ident"]) or "public_db"]})
     rows.sort(key=lambda r: (r["name"], r["approval_no"]))
     clues = []  # 程序规则把这个药对象提成候选的产品：只当线索，不进清单、不进合计
     for pref in src.products_of(drug_ref, candidates=True):
@@ -284,7 +293,7 @@ def ingredient_products(drug_ref: str, business_date: str | None = None, known_d
             v = live[0]["value"]
             clues.append({"ref": pref, "name": obj.get("name") or "", "approval_no": obj.get("id_value") or "", "written": v.get("written"),
                           "text": f"{obj.get('name')}（{obj.get('id_value')}）的成分“{v.get('written')}”：{v.get('found_by') or '程序规则'}，待人核",
-                          "nature": "线索", "note": CLUE})
+                          "nature": "线索", "note": CLUE, "origin": P.ORIGIN["rule"] if v.get("found_by") else P.ORIGIN["official"]})
     total = {"产品（批准文号）": len({r["ref"] for r in rows}), "剂型": len({r["dosage_form"] for r in rows}),
              "上市许可持有人": len({h for r in rows for h in r["holders"]}), "生产企业": len({m for r in rows for m in r["manufacturers"]}),
              "其中复方": sum(1 for r in rows if r["combo"])}
@@ -292,7 +301,8 @@ def ingredient_products(drug_ref: str, business_date: str | None = None, known_d
     statement = (f"按今天算（业务日、所知日都是今天）。数的是连到这个成分的上市产品（一个批准文号算一个），只算已写入对象册的、"
                  f"来自国家药品审评中心化学药品目录集的中国批文；复方产品同时算在它的每个成分下。持有人、生产企业按原件写的名字数，公司还没认准，"
                  f"同一家写法不同会算成两家。{'' if CATALOG_FULLY_LOADED else '目录集还没整批写入，'}国外批文、说明书还没有来源。")
-    return {**out, "rows": rows, "clues": clues, "total": total, "statement": statement, "status": status, "basis": basis}
+    return {**out, "rows": rows, "clues": clues, "total": total, "statement": statement, "status": status, "basis": basis,
+            "skeleton": P.skeleton_state(drug_ref, d["ident"])}
 
 
 # ── 对象页用：一个产品的一页（和对象页同一个外形，多一块 product）──────────────────

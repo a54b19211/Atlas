@@ -110,6 +110,22 @@ def test_only_the_english_name_as_written_links():
     assert ing["value"]["basis"].startswith("同条原件英文名原样对上") and "公开药物库编号" in ing["value"]["basis"]
 
 
+def test_origin_and_skeleton_marks_on_claims():
+    it = item("v", "u", "t", "2020-01-01", name_cn="尼莫地平", name_en="Nimodipine", ingredient="尼莫地平", approval_no="H1", holder="甲", manufacturer="乙")
+    plan = P.build_plan([it], IDENT, BATCH)
+    [ing] = by(plan, "product.ingredient")
+    assert (ing["value"]["origin"], ing["value"]["skeleton"]) == ("public_db", "骨架内")  # 连上、依据是公开药物库编号
+    assert {c["value"]["origin"] for c in plan["claims"] if c["predicate"] != "product.ingredient"} == {"official"}
+    reviewed = {"drug:name:nimodipine": {**SKEL("CHEMBL1428"), "method": "reviewed"}}
+    assert by(P.build_plan([it], reviewed, BATCH), "product.ingredient")[0]["value"]["origin"] == "human"
+    # 底图里没有的药（认药新建的、或只对上 NCI 编号的）：骨架外；认药没认准的不下结论
+    assert P.skeleton_state("d", {"d": {"status": "new", "anchor": {"type": "new"}}}) == "骨架外"
+    assert P.skeleton_state("d", {"d": {"status": "matched", "anchor": {"type": "ncit"}}}) == "骨架外"
+    assert P.skeleton_state("drug:name:olaparib", IDENT) == "还没认准，不知在不在底图"
+    [olap] = by(P.build_plan([BRAND], IDENT, BATCH), "product.ingredient")
+    assert (olap["value"]["origin"], olap["value"]["skeleton"]) == ("rule", "还没认准，不知在不在底图")
+
+
 def test_english_name_that_is_the_brand_is_never_an_ingredient():
     it = item("v", "u", "t", "2020-01-01", name_cn="奥拉帕利片", name_en="Lynparza Tablets", brand_en="LYNPARZA", ingredient="奥拉帕利",
               approval_no="H1", holder="甲", manufacturer="乙")
@@ -147,7 +163,8 @@ def test_counts_add_up(plan):
 # ── 函数 ──────────────────────────────────────────────────────────────
 @pytest.fixture
 def src(plan):
-    ctx = {"drugs": {o: {"name": o.split(":")[-1].title(), "status": v["status"], "audit": v["audit"]} for o, v in IDENT.items()},
+    ctx = {"drugs": {o: {"name": o.split(":")[-1].title(), "status": v["status"], "audit": v["audit"], "method": v["method"],
+                         "anchor_type": v["anchor"].get("type")} for o, v in IDENT.items()},
            "sources": {i["version_id"]: {"title": i["title"], "url": i["source_url"], "published_at": i["source_published_at"]["value"],
                                          "first_seen_at": i["first_seen_at"]} for i in (MAIN, COMBO, BRAND)},
            "brand_objects": {"product:approval_cn:H20180049": [{"object_id": "drug:name:lynparza tablets 150 mg", "name": "Lynparza® tablets 150 mg"}]}}
@@ -156,7 +173,7 @@ def src(plan):
 
 def test_profile_five_outputs_and_roles_in_separate_rows(src):
     got = F.product_profile("product:approval_cn:国药准字H10910081", src=src)
-    assert got["function"] == "产品.档案" and got["version"] == "3"
+    assert got["function"] == "产品.档案" and got["version"] == "4"
     # 产品靠批准文号认准了：状态“正常”，成分缺关联另起一句
     assert got["status"]["text"] == "正常" and got["status"]["note"] == "其中 1 个成分缺关联（候选待人核）"
     assert got["total"]["缺关联的成分"] == 1
@@ -173,6 +190,11 @@ def test_profile_five_outputs_and_roles_in_separate_rows(src):
     assert got["total"]["清单行数"] == len(got["rows"])
     [ing] = [r for r in got["rows"] if r["section"] == "成分"]
     assert ing["text"] == "尼莫地平" and ing["candidates"][0]["found_by"] == "同条原件英文名去剂型/去盐后对上"
+    # 来路五档：目录集各栏是“官方栏目原样”；规则找到的成分候选是“模型或规则判定（只是候选）”；候选药在底图里
+    assert {r["origin"] for r in got["rows"] if r["section"] != "成分"} == {"官方栏目原样"}
+    assert ing["origin"] == "模型或规则判定（只是候选）" and ing["candidates"][0]["origin"] == "模型或规则判定（只是候选）"
+    assert ing["candidates"][0]["skeleton"] == "骨架内"
+    assert all(x["origin"] == "官方栏目原样" for d in got["slots"] for x in d["slots"] if x["value"] != "未知")
     assert [d["direction"] for d in got["slots"]] == ["制剂", "质量", "临床药学", "药事管理"]  # 药理、生物药、中药不在产品页
     filled = {s["name"]: (s["value"], s["source"]["at"]) for d in got["slots"] for s in d["slots"] if s["value"] != "未知"}
     assert filled == {"剂型": ("片剂", "剂型"), "规格": ("30mg", "规格"), "是不是参比制剂": ("否", "参比制剂"), "一致性评价": ("已通过", "收录类别")}
