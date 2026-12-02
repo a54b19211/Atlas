@@ -239,6 +239,21 @@ def test_retracted_batch_is_not_read_and_restore_brings_back(plan):
 def test_product_page_shows_no_codes_or_field_names(src):
     page = F.product_page("product:approval_cn:国药准字H10910081", src=src)
     shown = json.dumps({k: v for k, v in page.items() if k not in ("ref",)}, ensure_ascii=False)
-    for bad in ("version_id", "v-main", "product.", "approval_cn", "holder", "manufacturer", "cde_hymlj"):
+    for bad in ("product.", "approval_cn", "holder", "manufacturer", "cde_hymlj"):
         assert bad not in shown.replace('"ref": "product:approval_cn:', '"ref": "')
     assert page["kind_label"] == "上市产品" and page["header"]["ids"] == [{"label": "批准文号", "value": "国药准字H10910081"}]
+    # 出处和对象页同一套：每行带原件版本号（version_id、version_label），页面一行“版本未知”都没有
+    rows = page["product"]["rows"]
+    assert all(r["source"]["version_id"] == "v-main" and r["source"]["version_label"] == "v-main" for r in rows)
+    assert page["provenance"] == {"rows": len(rows), "version_unknown": 0, "unknown_label": "版本未知"}
+
+
+def test_search_finds_a_product_by_its_whole_approval_number():
+    """找对象（d2a2154 的等值流程）：批准文号整串（全角、空格不计）等值对上上市产品；几个文号连写的不当一个。"""
+    from core_engine import object_page as op
+
+    for q in ("国药准字H10910081", "国药准字 Ｈ10910081", " 国药准字H10910081 "):
+        assert "product:approval_cn:国药准字H10910081" in op._exact_keys(q)
+    assert "product:approval_cn:H20180049" in op._exact_keys("H20180049")
+    assert not [k for k in op._exact_keys("H20180075;H20194001") if k.startswith("product:")]
+    assert op.EXACT_BY[("product", "approval_cn")].startswith("批准文号完全相同") and op.KIND_LABEL["product"] == "上市产品"

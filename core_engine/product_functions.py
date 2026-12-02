@@ -13,6 +13,7 @@ from datetime import date
 from sqlalchemy import text
 
 from core_engine import products as P
+from core_engine import provenance
 
 VERSION = {"产品.档案": "4", "成分.产品列表": "3"}
 STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认准", "ambiguous": "撞到多个候选请选"}
@@ -144,9 +145,11 @@ def _source(c: dict, src_map: dict) -> dict:
     s = src_map.get(c.get("version_id")) or {}
     v = c.get("value") or {}
     seen = s.get("first_seen_at") or (c.get("created_at").isoformat() if hasattr(c.get("created_at"), "isoformat") else None)
-    return {"doc": P.SOURCE_LABEL, "title": s.get("title") or "", "url": s.get("url"), "version_id": c.get("version_id"),
-            "version": f"{str(seen)[:10]} 采到的那一版" if seen else "采到的那一版", "at": v.get("at") or "", "quote": c.get("quote") or "",
-            "published_at": s.get("published_at"), "missing": bool(c.get("version_id")) and not s}
+    # 哪一版：和对象页同一套（core_engine/provenance）：version_id + version_label（前 12 位；没有写“版本未知”）
+    return provenance.stamp({"doc": P.SOURCE_LABEL, "title": s.get("title") or "", "url": s.get("url"),
+                             "version": f"{str(seen)[:10]} 采到的那一版" if seen else "采到的那一版", "at": v.get("at") or "",
+                             "quote": c.get("quote") or "", "published_at": s.get("published_at"), "missing": bool(c.get("version_id")) and not s},
+                            c.get("version_id"))
 
 
 def _valid(v: dict) -> dict:
@@ -312,7 +315,7 @@ def product_page(ref: str, src=None) -> dict | None:
     if not prof.get("product"):
         return None
     rows = prof["rows"]
-    strip = lambda s: {k: v for k, v in (s or {}).items() if k != "version_id"}  # noqa: E731 -- 页面不露版本号
+    strip = lambda s: dict(s) if s else None  # noqa: E731 -- 出处照对象页的做法带版本号（version_id、version_label）
     page_rows = [{**r, "source": strip(r.get("source"))} for r in rows]
     names = [r["text"] for r in rows if r["section"] == "名字" and r["text"] != prof["product"]["name"]]
     linked = [r for r in rows if r.get("link") == "已连上"]
@@ -335,13 +338,13 @@ def product_page(ref: str, src=None) -> dict | None:
             "product": {**{k: prof[k] for k in ("function", "version", "total", "statement", "statement_detail", "status")}, "rows": page_rows,
                         "slots": [{**d, "slots": [{**x, "source": strip(x["source"]) if x["source"] else None} for x in d["slots"]]} for d in prof["slots"]],
                         "clues": prof["clues"], "approval_no": prof["product"]["approval_no"], "country": prof["product"]["country"]},
+            "provenance": {"rows": len(rows), "version_unknown": provenance.unknown_count([r["source"] for r in rows if r.get("source")]),
+                           "unknown_label": provenance.UNKNOWN},
             "took_ms": int((time.monotonic() - t0) * 1000)}
 
 
 def products_block(drug_ref: str, src=None) -> dict | None:
-    """药页上的“上市产品”一块：就是 成分.产品列表 的结果（页面不露版本号）。"""
+    """药页上的“上市产品”一块：就是 成分.产品列表 的结果（每行出处带版本号）。"""
     got = ingredient_products(drug_ref, src=src)
-    for r in got["rows"]:
-        r["source"] = {k: v for k, v in r["source"].items() if k != "version_id"}
     got.setdefault("clues", [])
     return got
