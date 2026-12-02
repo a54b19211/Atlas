@@ -65,8 +65,10 @@ def test_main_sample_one_product_two_roles_kept_apart(plan):
     assert holders[0]["quote"] == "上市许可持有人：山东新华制药股份有限公司" and holders[0]["value"]["at"] == "上市许可持有人"
     assert makers[0]["quote"] == "生产厂商：新华制药（高密）有限公司" and makers[0]["value"]["at"] == "生产厂商"
     [ing] = by(plan, "product.ingredient", pid)
-    assert ing["value"]["link"] == "linked" and ing["value"]["object_id"] == "drug:name:nimodipine"
-    assert "CHEMBL1428" in ing["value"]["basis"]
+    # 消歧总规矩：去剂型（Nimodipine Tablets → nimodipine）是程序规则，规则找到的只算候选
+    assert ing["value"]["link"] == "missing" and "object_id" not in ing["value"]
+    assert ing["value"]["candidate_refs"] == ["drug:name:nimodipine"]
+    assert ing["value"]["found_by"] == "同条原件英文名去剂型/去盐后对上" and "CHEMBL1428" in ing["value"]["candidate_state"]
     attrs = {c["predicate"]: c["value"]["text"] for c in plan["claims"] if c["subject_id"] == pid and c["predicate"] in dict(P.ATTR_COLS).values()}
     assert attrs == {"product.dosage_form": "片剂", "product.strength": "30mg", "product.approval_date": "2026-10-15", "product.is_reference": "否",
                      "product.catalog_class": "通过质量和疗效一致性评价的药品"}
@@ -76,7 +78,9 @@ def test_combo_links_each_ingredient_and_does_not_merge(plan):
     pid = "product:approval_cn:国药准字H20023473"
     ings = by(plan, "product.ingredient", pid)
     assert [c["value"]["written"] for c in ings] == ["氨苄西林钠", "舒巴坦钠"]
-    assert [c["value"]["object_id"] for c in ings] == ["drug:name:ampicillin", "drug:name:sulbactam"]
+    assert [c["value"]["link"] for c in ings] == ["missing", "missing"]  # 拆段、去盐是规则：只当候选
+    assert [c["value"]["candidate_refs"] for c in ings] == [["drug:name:ampicillin"], ["drug:name:sulbactam"]]
+    assert all(c["value"]["found_by"] == "同条原件英文名按“and”拆段、去剂型/去盐后对上" for c in ings)
     assert all(c["value"]["of"] == 2 for c in ings)
     texts = json.dumps([c["value"] for c in ings], ensure_ascii=False)
     assert "氨苄西林钠舒巴坦钠" not in texts  # 不并成一个“复方成分”
@@ -97,6 +101,13 @@ def test_brand_with_dosage_form_lands_as_product_alias_not_ingredient(plan):
             assert c["value"]["written"] not in ("利普卓", "LYNPARZA", "奥拉帕利片")
     assert by(plan, "product.holder", pid)[0]["value"]["name"] == "AstraZeneca AB"
     assert by(plan, "product.manufacturer", pid)[0]["value"]["name"] == "AbbVie Deutschland GmbH & Co. KG"
+
+
+def test_only_the_english_name_as_written_links():
+    it = item("v", "u", "t", "2020-01-01", name_cn="尼莫地平", name_en="Nimodipine", ingredient="尼莫地平", approval_no="H1", holder="甲", manufacturer="乙")
+    [ing] = by(P.build_plan([it], IDENT, BATCH), "product.ingredient")
+    assert ing["value"]["link"] == "linked" and ing["value"]["object_id"] == "drug:name:nimodipine"
+    assert ing["value"]["basis"].startswith("同条原件英文名原样对上") and "公开药物库编号" in ing["value"]["basis"]
 
 
 def test_english_name_that_is_the_brand_is_never_an_ingredient():
@@ -127,7 +138,9 @@ def test_odd_rows_skipped_or_cleaned():
 
 def test_counts_add_up(plan):
     n = plan["counts"]
-    assert n["对象表（上市产品）"] == 3 and n["成分格：已连上"] == 3 and n["成分格：缺关联"] == 1
+    t = n["成分格（三分）"]
+    assert n["对象表（上市产品）"] == 3
+    assert (t["①按规矩真连上"], t["②规则给出候选（不算连上）"], t["③库里没有或其他原因"], t["合计"]) == (0, 4, 0, 4)
     assert n["合计要写的行"] == 3 + len(plan["claims"]) + 3
 
 
@@ -143,9 +156,9 @@ def src(plan):
 
 def test_profile_five_outputs_and_roles_in_separate_rows(src):
     got = F.product_profile("product:approval_cn:国药准字H10910081", src=src)
-    assert got["function"] == "产品.档案" and got["version"] == "1"
-    assert got["status"]["text"] == "正常"
-    assert "按今天算" in got["statement"]
+    assert got["function"] == "产品.档案" and got["version"] == "2"
+    assert got["status"]["text"] == "对象没认准"  # 成分只有规则候选
+    assert got["statement"] == "按今天算；只含目录集这一条原件；公司还没认准。" and "公开药物库编号" in got["statement_detail"]
     holders = [r for r in got["rows"] if r["section"] == "上市许可持有人"]
     makers = [r for r in got["rows"] if r["section"] == "生产企业"]
     assert [r["text"] for r in holders] == ["山东新华制药股份有限公司"] and [r["text"] for r in makers] == ["新华制药（高密）有限公司"]
@@ -154,14 +167,20 @@ def test_profile_five_outputs_and_roles_in_separate_rows(src):
     for r in got["rows"]:
         assert r["nature"] == "事实"
         assert r["source"]["url"] == MAIN["source_url"] and r["source"]["at"] and r["source"]["quote"]
-    assert got["total"]["上市许可持有人"] == 1 and got["total"]["生产企业"] == 1 and got["total"]["已连上的成分（不重复的药对象）"] == 1
+    assert got["total"]["上市许可持有人"] == 1 and got["total"]["生产企业"] == 1 and got["total"]["已连上的成分（不重复的药对象）"] == 0
     assert got["total"]["清单行数"] == len(got["rows"])
-    assert all(s["value"] == "未知" for d in got["slots"] for s in d["slots"]) and len(got["slots"]) == 7
+    [ing] = [r for r in got["rows"] if r["section"] == "成分"]
+    assert ing["text"] == "尼莫地平" and ing["candidates"][0]["found_by"] == "同条原件英文名去剂型/去盐后对上"
+    assert [d["direction"] for d in got["slots"]] == ["制剂", "质量", "临床药学", "药事管理"]  # 药理、生物药、中药不在产品页
+    filled = {s["name"]: (s["value"], s["source"]["at"]) for d in got["slots"] for s in d["slots"] if s["value"] != "未知"}
+    assert filled == {"剂型": ("片剂", "剂型"), "规格": ("30mg", "规格"), "是不是参比制剂": ("否", "参比制剂"), "一致性评价": ("已通过", "收录类别")}
+    assert any(r["label"] == "目录集写的批准日期" and r["text"] == "2026-10-15" for r in got["rows"])
 
 
 def test_profile_brand_counterexample_flags_missing_link_and_clue(src):
     got = F.product_profile("product:approval_cn:H20180049", src=src)
     assert got["status"]["text"] == "对象没认准"
+    assert {s["name"]: s["value"] for d in got["slots"] for s in d["slots"]}["一致性评价"] == "未知"  # 进口原研药品：原件没写
     [ing] = [r for r in got["rows"] if r["section"] == "成分"]
     assert ing["link"] == "缺关联" and ing["candidates"][0]["ref"] == "drug:name:olaparib"
     assert [c["nature"] for c in got["clues"]] == ["线索"] and got["clues"][0]["note"] == "可能相关，待核对"
@@ -170,11 +189,10 @@ def test_profile_brand_counterexample_flags_missing_link_and_clue(src):
 
 def test_ingredient_products_counts_and_partial_coverage(src):
     got = F.ingredient_products("drug:name:ampicillin", src=src)
-    assert [r["approval_no"] for r in got["rows"]] == ["国药准字H20023473"] and got["rows"][0]["combo"]
-    assert got["total"]["产品（批准文号）"] == 1 and got["total"]["其中复方"] == 1
-    assert got["status"]["text"] == "覆盖不全"  # 目录集没整批写入，不报“只有 1 个”
+    assert got["rows"] == [] and got["total"]["产品（批准文号）"] == 0  # 规则候选不算连上
+    assert [c["approval_no"] for c in got["clues"]] == ["国药准字H20023473"] and got["clues"][0]["nature"] == "线索"
+    assert got["status"]["text"] == "覆盖不全"  # 目录集没整批写入，也不报假零
     assert F.ingredient_products("drug:name:olaparib", src=src)["status"]["text"] == "对象没认准"
-    assert F.ingredient_products("drug:name:sulbactam", src=src)["rows"][0]["ref"] == "product:approval_cn:国药准字H20023473"
 
 
 def test_history_dates_not_open(src):

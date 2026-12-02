@@ -19,8 +19,10 @@
     product.retracted / product.restored   撤回、恢复一个批次（只追加；读侧忽略被撤批次写的说法）
 
 成分怎么连（《08》：只连“能用”的成分，不硬连）：活性成分一栏按中文分号分开；英文对照取同一条原件的“药品名称（英文）”，
-单成分取整名，复方按 and / 逗号 / 斜杠拆，段数和成分数一样才按顺序逐个对，否则全部缺关联。英文段经 M61 的英文清洗（去剂型、去盐）
-得到名字键，药对象 drug:name:<键> 的最新认药说法是“对上了”且锚在公开底图编号上、或经人核的，才连；其余是缺关联，带候选。
+单成分取整名，复方按 and / 逗号 / 斜杠拆，段数和成分数一样才按顺序逐个对，否则全部缺关联。
+消歧总规矩（项目经理 12-02）：只有英文名原样（不去任何东西、不拆）就等于一个“能用”的药对象（最新认药说法是“对上了”，锚在公开药物库
+编号上——含 AI 抽检通过、待老师复看的——或经人核）的名字时，才算已连上。拆段、去剂型、去盐（M61 的英文清洗）是程序规则，
+规则找到的药对象只算候选：成分格标“缺关联”，写明候选是怎么找到的、候选本身认没认上，待人核。不去公开库找盐和母体的对应。
 商品名永远不拿来找成分；英文名去掉剂型后就是商品名的，也不连。两个成分对到同一个药对象的，不并成一个，两个都改成缺关联。
 
 命令（都走 scripts/atlas.sh run core_engine.products …；默认只读、只预演）：
@@ -42,7 +44,7 @@ from sqlalchemy import text
 
 from core_engine import cn_generic, objects
 
-PROGRAM = "core_engine.products v1"
+PROGRAM = "core_engine.products v2"
 SOURCE_ID = "cde_hymlj"
 SOURCE_LABEL = "国家药品审评中心·化学药品目录集"
 KIND, SCHEME, COUNTRY = "product", "approval_cn", "中国"
@@ -65,7 +67,7 @@ MULTI_NO = re.compile(r"[;；,，、]")
 EN_SPLIT = re.compile(r"\s*(?:,|，|/|\+|\band\b|\bwith\b|\bplus\b)\s*", re.I)
 TAIL_NOTE = re.compile(r"^(?P<name>.*?\S)\s*[（(]\s*(?P<note>[^（）()]*?)\s*[）)]\s*$")
 ANCHOR_OK = ("skeleton", "chembl", "ncit", "drugbank")
-MISSING_REASON = {"human": "认药还在等人核，没认准", "new": "库里有这个名字，但还没认上底图", "rejected_by_check": "认药时被核对规则拦下",
+MISSING_REASON = {"human": "认药还在等人核，没认准", "new": "库里有这个名字，但还没认上公开药物库", "rejected_by_check": "认药时被核对规则拦下",
                   None: "库里有这个名字，还没认过"}
 
 
@@ -128,28 +130,41 @@ def usable(oid: str, ident: dict, hop: int = 0) -> tuple[str | None, str | None]
         return oid, "人核过"
     if a.get("type") in ANCHOR_OK:
         code = a.get("id_value") or a.get("code") or a.get("chembl_id") or (a.get("node_ids") or [""])[0]
-        return oid, f"对上公开底图编号 {code}" + ("（AI 抽检通过、待老师复看）" if st.get("audit") else "")
+        return oid, f"对上公开药物库编号 {code}" + ("（AI 抽检通过、待老师复看）" if st.get("audit") else "")
     if a.get("type") == "object" and a.get("object_id") and hop == 0:
         target, basis = usable(a["object_id"], ident, 1)
         return (target, f"按规则并到同一个药，{basis}") if target else (None, None)
     return None, None
 
 
-def link_ingredient(written: str, en: str | None, ident: dict, brands: set[str]) -> dict:
+def link_ingredient(written: str, en: str | None, ident: dict, brands: set[str], whole: bool = True) -> dict:
+    """whole：en 就是原件“药品名称（英文）”整栏（单成分）；复方拆出来的段 whole=False。"""
     if not en:
         return {"link": "missing", "reason": "英文名拆不成和成分一样多的几段，没法逐个对", "candidate_refs": []}
+    raw_key = objects.normalize_name(en)  # 只统一大小写和标点，不去任何词
+    if raw_key in brands:
+        return {"link": "missing", "reason": "英文名就是商品名，商品名不当成分", "candidate_refs": []}
+    if whole:
+        raw_oid = objects.object_id("drug", "name", raw_key)
+        target, basis = usable(raw_oid, ident)
+        if target == raw_oid:
+            return {"link": "linked", "object_id": target, "basis": f"同条原件英文名原样对上；{basis}"}
     key = cn_generic.en_info(en)["key"]
-    oid = objects.object_id("drug", "name", key) if key else None
     if not key:
         return {"link": "missing", "reason": "英文名去掉剂型、盐以后是空的", "candidate_refs": []}
+    oid = objects.object_id("drug", "name", key)
     if key in brands:
         return {"link": "missing", "reason": "英文名去掉剂型后是商品名，商品名不当成分", "candidate_refs": [oid] if oid in ident else []}
     if oid not in ident:
-        return {"link": "missing", "reason": "库里没有这个成分名的药对象", "candidate_refs": []}
+        return {"link": "missing", "reason": "库里没有对得上的药对象", "candidate_refs": []}
+    how = ([] if whole else ["按“and”拆段"]) + (["去剂型/去盐"] if key != raw_key else [])
     target, basis = usable(oid, ident)
-    if target:
-        return {"link": "linked", "object_id": target, "basis": basis}
-    return {"link": "missing", "reason": MISSING_REASON.get((ident[oid] or {}).get("status"), "还没认上"), "candidate_refs": [oid]}
+    state = f"这个药对象{basis}" if target else MISSING_REASON.get((ident[oid] or {}).get("status"), "还没认上")
+    if not how:  # 英文名原样对上了药对象，但这个药对象自己还没认准：不是规则候选，归“其他原因”
+        return {"link": "missing", "reason": f"英文名原样对上的药对象还没认准（{state}）", "candidate_refs": [oid]}
+    found_by = "同条原件英文名" + "、".join(how) + "后对上"
+    return {"link": "missing", "reason": "程序规则找到的只算候选，待人核" if target else f"候选{state}", "candidate_refs": [oid],
+            "found_by": found_by, "candidate_state": state}
 
 
 def ingredient_slots(extra: dict, ident: dict) -> list[dict]:
@@ -161,7 +176,7 @@ def ingredient_slots(extra: dict, ident: dict) -> list[dict]:
     slots = []
     for i, c in enumerate(cn):
         en = parts[i] if parts else None
-        slots.append({"written": c, "en": en, "pos": i + 1, "of": len(cn), **link_ingredient(c, en, ident, brands)})
+        slots.append({"written": c, "en": en, "pos": i + 1, "of": len(cn), **link_ingredient(c, en, ident, brands, whole=len(cn) == 1)})
     seen: dict = {}
     for s in slots:
         if s["link"] == "linked":
@@ -180,9 +195,9 @@ def candidate_oids(extra: dict) -> list[str]:
     cn = [p for p in (extra.get("ingredients") or re.split(r"[;；]", real(extra.get("ingredient")))) if real(p)]
     out = []
     for en in en_parts(extra.get("name_en"), len(cn)) or []:
-        key = cn_generic.en_info(en)["key"]
-        if key:
-            out.append(objects.object_id("drug", "name", key))
+        for key in (objects.normalize_name(en), cn_generic.en_info(en)["key"]):
+            if key:
+                out.append(objects.object_id("drug", "name", key))
     return out
 
 
@@ -248,14 +263,28 @@ def count_rows(plan: dict) -> dict:
     by_pred: dict = {}
     for c in plan["claims"]:
         by_pred[c["predicate"]] = by_pred.get(c["predicate"], 0) + 1
-    links = {"linked": 0, "missing": 0}
-    for c in plan["claims"]:
-        if c["predicate"] == "product.ingredient":
-            links[c["value"]["link"]] += 1
+    three = ingredient_three_way(plan["claims"])
     n_obj = len(plan["objects"])
     return {"对象表（上市产品）": n_obj, "说法表": dict(sorted(by_pred.items())), "说法表（写入记录，写时每个产品一条）": n_obj,
-            "成分格：已连上": links["linked"], "成分格：缺关联": links["missing"], "跳过的原件": len(plan["skipped"]),
-            "合计要写的行": n_obj + len(plan["claims"]) + n_obj}
+            "成分格（三分）": three, "跳过的原件": len(plan["skipped"]), "合计要写的行": n_obj + len(plan["claims"]) + n_obj}
+
+
+def ingredient_three_way(claims: list[dict]) -> dict:
+    """成分格三分法（产品 12-02 定）：①按规矩真连上的；②规则给出候选的（拆段、去剂型、去盐对上）；③库里没有的和其他原因（单列每种原因）。"""
+    out = {"①按规矩真连上": 0, "②规则给出候选（不算连上）": 0, "③库里没有或其他原因": 0, "③分原因": {}}
+    for c in claims:
+        if c["predicate"] != "product.ingredient":
+            continue
+        v = c["value"]
+        if v["link"] == "linked":
+            out["①按规矩真连上"] += 1
+        elif v.get("found_by"):
+            out["②规则给出候选（不算连上）"] += 1
+        else:
+            out["③库里没有或其他原因"] += 1
+            out["③分原因"][v["reason"]] = out["③分原因"].get(v["reason"], 0) + 1
+    out["合计"] = out["①按规矩真连上"] + out["②规则给出候选（不算连上）"] + out["③库里没有或其他原因"]
+    return out
 
 
 # ── 读库（只读）────────────────────────────────────────────────────────
@@ -472,11 +501,12 @@ def main(argv=None) -> int:
         reasons: dict = {}
         for sk in out["skipped"]:
             reasons[sk["reason"].split("，")[0]] = reasons.get(sk["reason"].split("，")[0], 0) + 1
-        missing: dict = {}
+        cand: dict = {}
         for c in out["claims"]:
-            if c["predicate"] == "product.ingredient" and c["value"]["link"] == "missing":
-                missing[c["value"]["reason"]] = missing.get(c["value"]["reason"], 0) + 1
-        summary = {"records": len(items), "counts": out["counts"], "skipped_by_reason": reasons, "missing_by_reason": missing}
+            if c["predicate"] == "product.ingredient" and c["value"].get("found_by"):
+                k = f'{c["value"]["found_by"]}；{c["value"]["reason"]}'
+                cand[k] = cand.get(k, 0) + 1
+        summary = {"records": len(items), "counts": out["counts"], "skipped_by_reason": reasons, "candidates_by_how": cand}
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=1)
         print(json.dumps(summary, ensure_ascii=False))
