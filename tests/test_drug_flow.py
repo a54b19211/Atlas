@@ -17,7 +17,7 @@ def make_index() -> DrugIndex:
     idx.ncit_compact["GC101"] = {"C777"}
     idx.ncit_info.update({"C152237": {"name": "Rivoceranib", "definition": "A VEGFR2 inhibitor", "parents": ["VEGFR2 Inhibitor"], "semantic": ["Pharmacologic Substance"]},
                           "C777": {"name": "GC101", "definition": "Autologous tumor infiltrating lymphocytes for cancer", "parents": ["Cell Therapy"], "semantic": ["Pharmacologic Substance"]}})
-    idx.ncit_info["C1647"] = {"name": "Trastuzumab", "definition": "", "parents": [], "semantic": ["Immunologic Factor"]}
+    idx.ncit_info["C1647"] = {"name": "Trastuzumab", "definition": "", "parents": [], "semantic": ["Pharmacologic Substance", "Immunologic Factor"]}
     idx.legacy["skb571"] = [{"dict_id": 5, "name": "SKB571"}]
     return idx
 
@@ -234,3 +234,11 @@ def test_dose_ratio_is_not_a_combo_and_dose_tails_are_stripped_for_the_review_li
     assert g.dose_stripped("gabapentin 1200mg/day") == "gabapentin" and g.dose_stripped("Erenumab 140MG/ML [Aimovig]") == "Erenumab"
     assert g.dose_stripped("Docetaxel") == ""
     assert g.own_text_kind("Taclonex Ointment") == "plain" and g.own_text_kind("tramadol, acetaminophen") == "multi_text" and g.own_text_kind("Testosterone replacement") == "multi_text"
+
+
+def test_ncit_targets_must_be_drugs_proteins_genes_receptors_antigens_elements_are_not():
+    from disambiguation import name_gate as g
+
+    assert g.ncit_ok(["Pharmacologic Substance", "Amino Acid, Peptide, or Protein"])  # 同时是药物物质的抗体、蛋白药照认
+    for not_drug in (["Amino Acid, Peptide, or Protein"], ["Immunologic Factor"], ["Gene or Genome"], ["Receptor"], ["Element, Ion, or Isotope"], ["Enzyme"], []):
+        assert not g.ncit_ok(not_drug), not_drug

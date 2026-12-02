@@ -262,6 +262,8 @@ def write_identity(engine, res: dict[str, dict], passed: set[str] | None = None)
             i = r["identity"]
             if passed is not None and i.get("status") == "matched" and i.get("subclass") and i["subclass"] not in passed:
                 i = _pending_spot(i)
+            if passed is not None and i.get("status") == "matched" and i.get("subclass") in passed:
+                i = {**i, **_audit_fields(i["subclass"])}
             added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": i, "method": r["method"],
                                          "version_id": None, "quote": (i.get("matched_name") or i["reason"])[:300]})
             for other in i.get("paired_with", []):
@@ -549,7 +551,7 @@ AUDIT_FILE = Path("/data/atlas-audit/spot_check.jsonl")
 
 def last_records(path: Path = AUDIT_FILE) -> dict:
     """每个大类最新一笔（没有小类的）抽检记录，带行号。revoke-layer 靠它。"""
-    return {r["layer"]: r for r in _read_ledger(path) if not r.get("subclass")}
+    return {r["layer"]: {**r, "pass": _passes(r)} for r in _read_ledger(path) if not r.get("subclass")}
 
 
 def revoke_layer(engine, layer: str, by: str, apply: bool = False, sample: int | None = None, seed: int = 20261202, path: Path = AUDIT_FILE) -> dict:
@@ -590,21 +592,35 @@ def revoke_layer(engine, layer: str, by: str, apply: bool = False, sample: int |
 
 
 def spot_record(layer: str, sampled: int, wrong: int, by: str, gate_version: str = "", path: Path = AUDIT_FILE,
-                subclass: str | None = None, by_kind: str = "ai") -> dict:
-    """抽检结果记一笔（只追加）。layer 是大类（hard_id/exact/stripped/merge_rule/public_id/dev_code）；按小类记就带 subclass（每个小类单独抽 200 条，≤1 错算过）。
-    by_kind：ai＝AI 抽检员（判没过算数；判过了要老师复看才算）；teacher＝老师从同一张表抽 30 条复看（≤1 错算过）。
-    记第几次：同一小类 AI 抽检的第几轮（attempt）。"""
+                subclass: str | None = None, by_kind: str = "ai", unsure: int = 0, supplement: bool = False) -> dict:
+    """抽检结果记一笔（只追加）。layer 是大类（hard_id/exact/stripped/merge_rule/public_id/dev_code）；按小类记就带 subclass（每个小类单独抽 200 条）。
+    过门：错加拿不准合起来 ≤1 才算过（旧记录没有 unsure 的按 0 读）。
+    by_kind：ai＝AI 抽检员（判没过算数；判过了要老师复看才算）；teacher＝老师从同一张表抽 30 条复看。
+    attempt：同一小类 AI 抽检的第几轮。supplement=True：给这个小类最近一轮补记（把当时漏记的拿不准写进去），不算新的一轮，以补记为准。"""
     if not by.strip() or by_kind not in ("ai", "teacher"):
         raise ValueError("by 必填，by_kind 要是 ai 或 teacher")
     key = subclass or layer
     prior = [r for r in _read_ledger(path) if (r.get("subclass") or r["layer"]) == key]
-    attempt = sum(1 for r in prior if r.get("by_kind", "ai") == "ai") + (1 if by_kind == "ai" else 0)
-    rec = {"layer": layer, "subclass": subclass, "sampled": sampled, "wrong": wrong, "pass": wrong <= 1, "by": by.strip(), "by_kind": by_kind,
-           "attempt": attempt, "at": _now(), "gate": gate_version}
+    ai = [r for r in prior if r.get("by_kind", "ai") == "ai"]
+    if supplement:
+        if not ai:
+            raise ValueError("这个小类还没有抽检记录，没法补记")
+        attempt = ai[-1]["attempt"]
+    else:
+        attempt = len(ai) + (1 if by_kind == "ai" else 0)
+        attempt = max([r.get("attempt", 0) for r in ai] + [0]) + 1 if by_kind == "ai" else attempt
+    rec = {"layer": layer, "subclass": subclass, "sampled": sampled, "wrong": wrong, "unsure": unsure, "pass": wrong + unsure <= 1, "by": by.strip(),
+           "by_kind": by_kind, "attempt": attempt, "at": _now(), "gate": gate_version}
+    if supplement:
+        rec["supplements"] = attempt
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
+
+
+def _passes(r: dict) -> bool:
+    return r.get("wrong", 0) + r.get("unsure", 0) <= 1
 
 
 def _read_ledger(path: Path = AUDIT_FILE) -> list[dict]:
@@ -622,25 +638,28 @@ STATE_TEXT = {"ai_pass_pending_teacher": "AI 抽检通过、待老师复看", "p
 
 
 def subclass_states(path: Path = AUDIT_FILE) -> dict:
-    """每个小类现在的状态：not_tried / failed / ai_pass_pending_teacher / passed / closed_manual（同一小类 AI 抽检三次不过就不再试）。"""
+    """每个小类现在的状态：not_tried / failed / ai_pass_pending_teacher / passed / closed_manual（同一小类 AI 抽检三次不过就不再试）。
+    错加拿不准合起来 ≤1 才算过；同一轮有补记的以最后一笔为准。"""
     by: dict[str, list] = {}
     for r in _read_ledger(path):
         if r.get("subclass"):
             by.setdefault(r["subclass"], []).append(r)
     out = {}
     for sc, recs in by.items():
-        ai = [r for r in recs if r.get("by_kind", "ai") == "ai"]
+        per_attempt: dict[int, dict] = {}
+        for r in recs:
+            if r.get("by_kind", "ai") == "ai":
+                per_attempt[r.get("attempt", len(per_attempt) + 1)] = r
+        fails = sum(1 for r in per_attempt.values() if not _passes(r))
         last = recs[-1]
-        fails = sum(1 for r in ai if not r["pass"])
         if last.get("by_kind", "ai") == "teacher":
-            state = "passed" if last["pass"] else "failed"
-        elif last["pass"]:
+            state = "passed" if _passes({**last, "unsure": last.get("unsure", 0)}) else "failed"
+        elif _passes(last):
             state = "ai_pass_pending_teacher"
         else:
             state = "closed_manual" if fails >= MAX_ATTEMPTS else "failed"
-        if state == "failed" and fails >= MAX_ATTEMPTS:
-            state = "closed_manual"
-        out[sc] = {"state": state, "text": STATE_TEXT[state], "attempts": len(ai), "fails": fails, "last": {k: last[k] for k in ("by", "by_kind", "at", "sampled", "wrong", "line")}}
+        out[sc] = {"state": state, "text": STATE_TEXT[state], "attempts": len(per_attempt), "fails": fails,
+                   "last": {k: last.get(k) for k in ("by", "by_kind", "at", "sampled", "wrong", "unsure", "line", "attempt")}}
     return out
 
 
@@ -662,6 +681,69 @@ def tiers_passed(path: Path = AUDIT_FILE) -> set[str]:
     """（旧口径，按大类）每层最新一笔没有小类的抽检记录过了的层。"""
     last = {r["layer"]: r for r in _read_ledger(path) if not r.get("subclass")}
     return {k for k, r in last.items() if r["pass"]}
+
+
+def _audit_fields(subclass: str, path: Path = AUDIT_FILE) -> dict:
+    st = subclass_states(path).get(subclass)
+    if not st:
+        return {}
+    return {"audit_state": st["state"], "audit": {"subclass": subclass, "ledger_file": str(path), "ledger_line": st["last"]["line"], "attempt": st["last"].get("attempt"),
+                                                 "by": st["last"]["by"], "at": st["last"]["at"], "sampled": st["last"]["sampled"], "wrong": st["last"]["wrong"],
+                                                 "unsure": st["last"].get("unsure", 0)}}
+
+
+def promote_eligible(engine, cfg: dict, by: str, apply: bool = False, sample: int | None = None, seed: int = 20261202, path: Path = AUDIT_FILE) -> dict:
+    """抽检过了的小类（eligible_subclasses：AI 抽检通过待老师复看、或老师复看通过）转自动连：重跑 resolve，这些小类的对上结果写一条新的 drug.identity
+    （matched，带 audit_state，留账：哪个小类、账里哪一行、谁抽检的、谁转的、哪天）。只追加；规则并、人工复核过的不碰。--sample/--seed 随机小批。"""
+    if apply and not by.strip():
+        raise ValueError("--apply 要带 --by（谁执行的）")
+    elig = eligible_subclasses(path)
+    idx, drugs, trials_of, res, old = _resolve_all(engine, cfg)
+    todo, at = [], _now()
+    for oid, r in res.items():
+        i = r["identity"]
+        if i["status"] != "matched" or i.get("subclass") not in elig:
+            continue
+        o = old.get(oid)
+        ov = (o or {}).get("value") or {}
+        if o and (o["method"] == "reviewed" or ov.get("step") in ("merge_rule", "extraction_fix", "review", "review_follow", "unmerge")):
+            continue
+        if ov.get("status") == "matched" and ov.get("audit_state") and ov.get("anchor") == i["anchor"]:
+            continue
+        todo.append((oid, i))
+    batch = random_batch(todo, sample, seed)
+    added = 0
+    if apply and batch:
+        with engine.begin() as conn:
+            for oid, i in batch:
+                value = {**i, **_audit_fields(i["subclass"], path), "by": by.strip(), "at": at, "rule": "promote-eligible"}
+                added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": value, "method": "public_db", "version_id": None,
+                                             "quote": (i.get("matched_name") or i["reason"])[:300]})
+    return {"eligible_subclasses": sorted(elig), "to_promote": len(todo), "batch": len(batch), "by_subclass": dict(Counter(i["subclass"] for _, i in batch)),
+            "sample": sample, "seed": seed, "claims_added": added, "dry_run": not apply}
+
+
+def demote_subclass(engine, subclass: str, by: str, note: str, apply: bool = False, sample: int | None = None, seed: int = 20261202) -> dict:
+    """撤回转自动连：这个小类里已经转了自动连的（最新一条带 audit_state），追加一条回到候选（step=demoted，记谁、哪天、备注、撤的是哪条）。"""
+    if not by.strip() or not note.strip():
+        raise ValueError("要写 --by 和 --note")
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '300s'"))
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT i.subject_id AS oid, i.claim_id, i.value FROM (SELECT DISTINCT ON (subject_id) subject_id, claim_id, value, method FROM atlas_claims "
+            "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i WHERE i.value->>'status' = 'matched' AND i.value->>'subclass' = :s "
+            "AND i.value ? 'audit_state' AND i.method <> 'reviewed' LIMIT 500000"), {"s": subclass})]
+    batch = random_batch([(r["oid"], r) for r in rows], sample, seed)
+    added, at = 0, _now()
+    if apply and batch:
+        with engine.begin() as conn:
+            for oid, r in batch:
+                ov = r["value"]
+                value = {"anchor": {"type": "human"}, "status": "human", "step": "demoted", "matched_name": ov.get("matched_name", ""), "candidate_of": ov.get("anchor"),
+                         "reason": f"{subclass} 转自动连被撤回，回到候选：{note.strip()}", "subclass": subclass, "candidates": ov.get("candidates", []),
+                         "checks": {"tumor_class": "na", "form": "na"}, "by": by.strip(), "at": at, "demotes_claim_id": r["claim_id"]}
+                added += append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "value": value, "method": "registry", "version_id": None, "quote": note.strip()[:300]})
+    return {"subclass": subclass, "promoted_now": len(rows), "demote": len(batch), "claims_added": added, "dry_run": not apply}
 
 
 def restore_layer(engine, layer: str, by: str, apply: bool = False, sample: int | None = None, seed: int = 20261202) -> dict:
@@ -758,6 +840,19 @@ def main(argv=None) -> int:
     rs.add_argument("--sample", type=int)
     rs.add_argument("--seed", type=int, default=20261202)
     sub.add_parser("audit-status")
+    pe = sub.add_parser("promote-eligible")
+    pe.add_argument("--by", default="")
+    pe.add_argument("--apply", action="store_true")
+    pe.add_argument("--sample", type=int)
+    pe.add_argument("--seed", type=int, default=20261202)
+    pe.add_argument("--ledger")
+    dm = sub.add_parser("demote-subclass")
+    dm.add_argument("--subclass", required=True)
+    dm.add_argument("--by", default="")
+    dm.add_argument("--note", default="")
+    dm.add_argument("--apply", action="store_true")
+    dm.add_argument("--sample", type=int)
+    dm.add_argument("--seed", type=int, default=20261202)
     rl = sub.add_parser("revoke-layer")
     rl.add_argument("--layer", required=True)
     rl.add_argument("--by", default="")
@@ -784,6 +879,9 @@ def main(argv=None) -> int:
     sr.add_argument("--subclass")
     sr.add_argument("--by-kind", default="ai", choices=["ai", "teacher"])
     sr.add_argument("--sampled", type=int, required=True)
+    sr.add_argument("--unsure", type=int, default=0, help="拿不准的条数；错加拿不准合起来 ≤1 才算过")
+    sr.add_argument("--supplement", action="store_true", help="给这个小类最近一轮补记，不算新的一轮")
+    sr.add_argument("--ledger", help="抽检账文件，默认 /data/atlas-audit/spot_check.jsonl")
     sr.add_argument("--wrong", type=int, required=True)
     sr.add_argument("--by", required=True)
     v = sub.add_parser("review")
@@ -813,6 +911,10 @@ def main(argv=None) -> int:
             out = restore_layer(engine, args.layer, args.by, args.apply, args.sample, args.seed)
         elif args.command == "audit-status":
             out = audit_status()
+        elif args.command == "promote-eligible":
+            out = promote_eligible(engine, cfg, args.by, args.apply, args.sample, args.seed, Path(args.ledger) if args.ledger else AUDIT_FILE)
+        elif args.command == "demote-subclass":
+            out = demote_subclass(engine, args.subclass, args.by, args.note, args.apply, args.sample, args.seed)
         elif args.command == "revoke-layer":
             out = revoke_layer(engine, args.layer, args.by, args.apply, args.sample, args.seed)
         elif args.command == "relabel-screen":
@@ -822,7 +924,8 @@ def main(argv=None) -> int:
         elif args.command == "spot-record":
             from disambiguation import name_gate
 
-            out = spot_record(args.layer, args.sampled, args.wrong, args.by, name_gate.load_gate()["version"], subclass=args.subclass, by_kind=args.by_kind)
+            out = spot_record(args.layer, args.sampled, args.wrong, args.by, name_gate.load_gate()["version"], subclass=args.subclass, by_kind=args.by_kind, unsure=args.unsure,
+                              supplement=args.supplement, **({"path": Path(args.ledger)} if args.ledger else {}))
         elif args.command == "review":
             out = review(engine, args.drug, args.anchor, args.evidence, args.by)
         elif args.command == "relink":

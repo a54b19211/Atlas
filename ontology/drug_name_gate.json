@@ -1,24 +1,14 @@
 {
-  "version": "gate.2026-12-02.3",
-  "description": "认药的名字门（M68，12-02 抽检不过关后加）。自动连（整名全等、去盐后全等）两头的名字都要过门：我们这边的名字不是药名（剂量、给药方式、剂型、组别、方案、对照、药类名、复方、说明性长句）不自动连；字典或底图那边的名字或概念不是药（NCI 的非药概念、剂型/给药方式/对照这类名字）不许当连接目标。只做减法，不加长词表；改了就升版本。 名字里带研发代号（字母加数字）的，不按\"只是剂量\"和药类词拦——那是药加说明，不是纯垃圾。 硬编号层（代号命中）再加：代号要是整个名字（不许名字里夹着别的字、不许前缀或包含）、至少两个字母（单字母代号太容易撞车）、同位素标记要一致（68Ga 不等于 177Lu）、复方不连单药、连到基因/抗原/受体/靶点类概念的不算药。",
+  "version": "gate.2026-12-02.4",
+  "description": "认药的名字门（M68，12-02 抽检不过关后加）。自动连（整名全等、去盐后全等）两头的名字都要过门：我们这边的名字不是药名（剂量、给药方式、剂型、组别、方案、对照、药类名、复方、说明性长句）不自动连；字典或底图那边的名字或概念不是药（NCI 的非药概念、剂型/给药方式/对照这类名字）不许当连接目标。只做减法，不加长词表；改了就升版本。 名字里带研发代号（字母加数字）的，不按\"只是剂量\"和药类词拦——那是药加说明，不是纯垃圾。 硬编号层（代号命中）再加：代号要是整个名字（不许名字里夹着别的字、不许前缀或包含）、至少两个字母（单字母代号太容易撞车）、同位素标记要一致（68Ga 不等于 177Lu）、复方不连单药、连到基因/抗原/受体/靶点类概念的不算药。 12-02 补五：NCI 概念只认药物类语义类型；蛋白、基因、受体、抗原、元素一律不当连接目标（有药物类类型的蛋白药除外，例如同时是药物物质的抗体）。",
   "ncit_semantic_allow": [
     "Pharmacologic Substance",
-    "Organic Chemical",
-    "Amino Acid, Peptide, or Protein",
-    "Immunologic Factor",
-    "Antibiotic",
-    "Nucleic Acid, Nucleoside, or Nucleotide",
-    "Biologically Active Substance",
-    "Hormone",
-    "Vitamin",
-    "Inorganic Chemical",
     "Clinical Drug",
-    "Enzyme",
-    "Carbohydrate",
-    "Lipid",
-    "Steroid",
-    "Element, Ion, or Isotope",
-    "Indicator, Reagent, or Diagnostic Aid"
+    "Antibiotic",
+    "Vitamin",
+    "Hormone",
+    "Organic Chemical",
+    "Inorganic Chemical"
   ],
   "units": [
     "mg",

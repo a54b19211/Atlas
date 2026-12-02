@@ -41,8 +41,9 @@ def counts(engine=None) -> dict:
         graph = _graph(conn)
         drug_total = int(kinds.get("drug", 0))
         excluded = _drugs_excluded(conn)
+        linking = _drug_linking(conn)
     kinds["drug"] = drug_total - excluded["removed"]  # 药多少个＝去重后的：不是药名的、并到别的对象上的、挂到底图同一个药的多余对象都不数（产品 12-01 夜）
-    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "auto_link_audit": _audit(), "trials_linked": int(linked),
+    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "auto_link_audit": _audit(), "drug_linking": linking, "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
             "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": graph}
 
@@ -67,6 +68,22 @@ def _drugs_excluded(conn) -> dict:
     out = {k: int(v or 0) for k, v in row.items()}
     out["removed"] = out["either"] + out["skeleton_dup"]
     return out
+
+
+def _drug_linking(conn) -> dict:
+    """页面药数旁要写的两句（字段名固定）：
+    linked＝认上的药（最新一条认药说法是"对上了"、而且对上的是底图、ChEMBL 或 NCI 里的药）；
+    linked_ai_pass_pending_teacher＝其中靠"AI 抽检通过、待老师复看"的小类转自动连的；linked_teacher_passed＝其中老师复看通过的；
+    names_unchecked＝还没核的药名数（名字过了筛、像药名、但没人也没模型核过）；names_unsure＝拿不准的药名数。"""
+    row = conn.execute(text(
+        "WITH i AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC), "
+        "n AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate = 'drug.name_check' ORDER BY subject_id, claim_id DESC), "
+        "l AS (SELECT value FROM i WHERE value->>'status' = 'matched' AND value->'anchor'->>'type' IN ('skeleton', 'chembl', 'ncit')) "
+        "SELECT (SELECT count(*) FROM l) AS linked, (SELECT count(*) FROM l WHERE value->>'audit_state' = 'ai_pass_pending_teacher') AS ai_pending, "
+        "(SELECT count(*) FROM l WHERE value->>'audit_state' = 'passed') AS teacher_passed, "
+        "(SELECT count(*) FROM n WHERE value->>'verdict' = 'unchecked') AS unchecked, (SELECT count(*) FROM n WHERE value->>'verdict' = 'unsure') AS unsure")).mappings().one()
+    return {"linked": int(row["linked"]), "linked_ai_pass_pending_teacher": int(row["ai_pending"]), "linked_teacher_passed": int(row["teacher_passed"]),
+            "names_unchecked": int(row["unchecked"]), "names_unsure": int(row["unsure"])}
 
 
 def _audit() -> dict:

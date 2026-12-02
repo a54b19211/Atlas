@@ -349,3 +349,53 @@ def test_relabel_screen_appends_only_and_restore_layer_undoes_revoke_layer(ieng,
     with ieng.connect() as conn:
         v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity' ORDER BY claim_id DESC LIMIT 1")).scalar()
     assert v["status"] == "matched" and v["restored_by"] == "乙"
+
+
+def test_unsure_counts_against_the_gate_and_a_supplement_replaces_the_same_attempt_without_a_new_round(tmp_path):
+    f = tmp_path / "spot.jsonl"
+    sc = "dev_code/corroborated"
+    r1 = di.spot_record("dev_code", 200, 1, "AI", "g", f, subclass=sc)
+    assert r1["pass"] and r1["unsure"] == 0 and di.subclass_states(f)[sc]["state"] == "ai_pass_pending_teacher"
+    r2 = di.spot_record("dev_code", 200, 1, "AI", "g", f, subclass=sc, unsure=6, supplement=True)
+    assert r2["attempt"] == 1 and r2["supplements"] == 1 and not r2["pass"]  # 补记不算新的一轮
+    st = di.subclass_states(f)[sc]
+    assert st["state"] == "failed" and st["attempts"] == 1 and st["fails"] == 1 and sc not in di.eligible_subclasses(f)
+    r3 = di.spot_record("dev_code", 200, 0, "AI", "g", f, subclass=sc, unsure=1)
+    assert r3["attempt"] == 2 and r3["pass"] and di.subclass_states(f)[sc]["state"] == "ai_pass_pending_teacher"
+    with pytest.raises(ValueError):
+        di.spot_record("exact", 200, 0, "AI", "g", f, subclass="exact/x", supplement=True)  # 没有记录没法补
+    old = tmp_path / "old.jsonl"
+    old.write_text(json.dumps({"layer": "exact", "subclass": "a/b", "sampled": 200, "wrong": 1, "pass": True, "by": "AI", "by_kind": "ai", "attempt": 1, "at": "t"}) + "\n", encoding="utf-8")
+    assert di.subclass_states(old)["a/b"]["state"] == "ai_pass_pending_teacher"  # 旧记录没有 unsure 的按 0 读
+
+
+def test_promote_eligible_writes_matched_with_audit_trail_only_for_eligible_subclasses_and_demote_goes_back(ieng, tmp_path):
+    f = tmp_path / "spot.jsonl"
+    with ieng.connect() as conn:
+        idx = di.load_index(conn)
+        drugs, trials_of = di.drugs_from_atlas(conn, CFG)
+    res = di.resolve_many(drugs, idx, CFG)
+    sub = res["drug:name:trastuzumab"]["identity"]["subclass"]
+    assert di.promote_eligible(ieng, CFG, "", path=f)["to_promote"] == 0  # 没有过关的小类：什么都不转
+    di.spot_record(sub.split("/")[0], 200, 1, "AI抽检员", "g", f, subclass=sub)
+    dry = di.promote_eligible(ieng, CFG, "", path=f)
+    assert dry["to_promote"] >= 1 and dry["claims_added"] == 0
+    with pytest.raises(ValueError):
+        di.promote_eligible(ieng, CFG, "", apply=True, path=f)
+    out = di.promote_eligible(ieng, CFG, "执行人甲", apply=True, path=f)
+    assert out["claims_added"] >= 1
+    with ieng.connect() as conn:
+        v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity' ORDER BY claim_id DESC LIMIT 1")).scalar()
+    assert v["status"] == "matched" and v["audit_state"] == "ai_pass_pending_teacher" and v["audit"]["subclass"] == sub and v["audit"]["ledger_line"] == 1
+    assert v["by"] == "执行人甲" and v["at"] and v["rule"] == "promote-eligible"
+    assert di.promote_eligible(ieng, CFG, "执行人甲", apply=True, path=f)["claims_added"] == 0  # 重复跑不涨行
+    from core_engine import inventory
+
+    with ieng.begin() as conn:
+        lk = inventory._drug_linking(conn)
+    assert lk["linked"] >= 1 and lk["linked_ai_pass_pending_teacher"] >= 1 and lk["linked_teacher_passed"] == 0 and "names_unchecked" in lk
+    back = di.demote_subclass(ieng, sub, "乙", "测试撤回", apply=True)
+    assert back["demote"] >= 1
+    with ieng.connect() as conn:
+        v2 = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity' ORDER BY claim_id DESC LIMIT 1")).scalar()
+    assert v2["status"] == "human" and v2["step"] == "demoted" and v2["by"] == "乙" and v2["demotes_claim_id"]
