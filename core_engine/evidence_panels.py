@@ -94,6 +94,9 @@ def _site_countries(conn, norm: str) -> tuple[list[dict], int]:
     return [{"country": r[0], "trials": r[1]} for r in rows], total
 
 
+FDA_NONE = "这一项没有资料（在美国召回名单里按名字近似找过，没找到；没找到不等于没有）"
+
+
 def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
     sp = _sponsor(conn, org_id)
     name = (sp["name"] if sp else None) or conn.execute(text("SELECT name FROM atlas_objects WHERE object_id = :o"), {"o": org_id}).scalar() or org_id
@@ -104,7 +107,10 @@ def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
         got = fda(name)
         recs = [{"source": "美国药监局召回名单", "country": r["country"], "state": r["state"], "city": r["city"]} for r in got["recalls"]]
         recs += [{"source": "美国药监局回应函", "address_text": c["address"] or None, "letter_date": c["letter_date"], "url": c["url"]} for c in got["crl"]]
-        secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", **({"records": recs} if recs else {"empty": True, "note": "召回库只能近似检索，没查到不等于没有"})))
+        if recs:
+            secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", records=recs))
+        else:
+            secs.append(_sec("fda", "官方名单上的企业地址", "", empty=True, note=FDA_NONE))
     except Exception:  # noqa: BLE001 取不到不当成没有
         secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", unavailable=True, note="暂时取不到，稍后再看"))
     if sp:
