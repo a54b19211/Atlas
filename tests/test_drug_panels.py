@@ -61,7 +61,8 @@ def test_panel_routes_by_kind(world, monkeypatch):
     monkeypatch.setattr(dlv, "view", lambda conn, oid: {"object_id": oid, "name": "DrugA", "candidates": [cand], "ok": True,
                                                        "spelling_side": {"ref": oid, "name": "DrugA", "trials_n": 2, "trials": [], "origin": "来历"}})
     pn = P.panel("drug_link", A, engine=world)
-    assert pn["ok"] is True and sec(pn, "spelling")["origin"] == "来历"
+    assert pn["ok"] is True and "origin" not in sec(pn, "spelling")
+    assert sec(pn, "program_note")["text"] == "来历" and sec(pn, "program_note")["teacher_only"] is True and sec(pn, "program_note")["strength"] == "程序记录"
     assert sec(pn, "candidates")["candidates"] == [{k: cand[k] for k in ("cid", "anchor", "name", "source", "source_text", "why", "card")}]
 
 
@@ -97,3 +98,20 @@ def test_origin_text_drops_internal_record_names():
 
     assert clean_origin("可能是受理表多打了一个 1，待人核（M20 12-01 记录）") == "可能是受理表多打了一个 1，待人核"
     assert clean_origin("没有记录名的原话") == "没有记录名的原话" and clean_origin(None) is None
+
+
+def test_program_note_rewrites_program_words():
+    from core_engine.drug_panels import program_note as pn_
+
+    assert pn_("hard_id 这一层最近一次抽检没过（抽 200 错 14），自动连撤成候选") == "研发代号、公开库编号这一类自动认药抽检没过门（抽 200 错 14），所以请人判"
+    assert pn_("名字不像一个具体的药名（复方或多个药写在一起），不自动连，出候选", "Semaglutide, 1.34 mg/mL") == "写法带了剂量，程序没认出来，请人判"
+    assert "多个药写在一起" in pn_("名字不像一个具体的药名（复方或多个药写在一起），不自动连，出候选", "Cisplatin/Carboplatin")
+    assert pn_("同一个库（skeleton）里对上不止一个药，转人工", "Pemetrexed 500 mg/m^2") == "写法带了剂量，程序没认出来，请人判"
+    assert pn_("某句新话 hard_id") == "某句新话 编号类" and pn_(None) is None
+
+
+def test_same_drug_cells_are_chinese_and_ids_are_public_only(world):
+    with world.connect() as c:
+        r = rows(DP.same_drug_panel(c, A, B))
+    assert sorted(r["phase"]["a"]["values"]) == ["三期", "二期"] and r["ids"]["a"]["values"] == ["没有公开库编号"]
+    assert DP._ids_zh("x", "dev_code", {"node": "CHEMBL1", "ncit": "C1"}) == ["NCIt 编号 C1", "ChEMBL 编号 CHEMBL1"]

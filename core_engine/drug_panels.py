@@ -26,6 +26,53 @@ def clean_origin(text):
         return text
     return re.sub(r"\s{2,}", " ", INTERNAL_REF.sub("", text)).strip(" ；;，,")
 
+_DOSE = re.compile(r"[0-9][0-9.,]*\s*(?:mg|mcg|µg|ug|g|ml|l|iu|units?|%|mmol|mci|gy)(?![a-z])", re.I)
+PHASE_ZH = {"EARLY_PHASE1": "早期一期", "PHASE1": "一期", "PHASE2": "二期", "PHASE3": "三期", "PHASE4": "四期", "NA": "不适用"}
+TYPE_ZH = {"protein": "蛋白", "small molecule": "小分子", "antibody": "抗体", "oligonucleotide": "寡核苷酸", "oligosaccharide": "寡糖", "cell": "细胞",
+           "gene": "基因", "enzyme": "酶", "unknown": ""}
+
+
+def program_note(text_, name=None):
+    """程序留下的认药原话改写成人话（给老师看）；认不出的原样保留，只去掉 hard_id 这类内部词。name 是写法本身，用来认出带剂量的。"""
+    t = clean_origin(text_)
+    if not t:
+        return t
+    dosed = bool(name and _DOSE.search(name))
+    m = re.search(r"(\w+) 这一层最近一次抽检没过（抽 (\d+) 错 (\d+)）", t)
+    if m:
+        return f"{'研发代号、公开库编号' if m.group(1).startswith('hard_id') else '这一类写法'}这一类自动认药抽检没过门（抽 {m.group(2)} 错 {m.group(3)}），所以请人判"
+    m = re.search(r"名字不像一个具体的药名（(.*?)）", t)
+    if m:
+        why = m.group(1)
+        if dosed or "剂量" in why:
+            return "写法带了剂量，程序没认出来，请人判"
+        if "复方" in why:
+            return "写法里有多个药写在一起，程序不自动认，请人判"
+        return f"名字不像一个具体的药名（{why}），程序不自动认，请人判"
+    if "对上不止一个药" in t:
+        return "写法带了剂量，程序没认出来，请人判" if dosed else "名字在公开库里对上了不止一个药，程序分不清，请人判"
+    if t.startswith("没有对上骨架、公开库或已有的药"):
+        return "程序在公开库里没找到对得上的药，请人判"
+    for a, b in (("hard_id_public", "公开库编号"), ("hard_id", "编号类"), ("skeleton", "底图"), ("step=pending_spot_check", "抽检还没过")):
+        t = t.replace(a, b)
+    return t
+
+
+def _ids_zh(oid, scheme, card_ids):
+    out = []
+    ci = card_ids or {}
+    if ci.get("chembl"):
+        out.append(f"ChEMBL 编号 {ci['chembl']}")
+    if ci.get("ncit"):
+        out.append(f"NCIt 编号 {ci['ncit']}")
+    node = ci.get("node")
+    if node:
+        out.append(f"ChEMBL 编号 {node}" if str(node).upper().startswith("CHEMBL") else f"底图编号 {node}")
+    if ci.get("chemical_abstracts_service_number"):
+        out.append(f"CAS 号 {ci['chemical_abstracts_service_number']}")
+    return out or ["没有公开库编号"]
+
+
 def _sec(key, title, strength, **kw):
     return {"key": key, "title": title, "strength": strength, **kw}
 
@@ -63,7 +110,7 @@ def _side(conn, ref: str) -> dict:
     det = ev._detail(conn, ncts[:SAMPLE])
     card, card_note = _identity_card(conn, ref)
     sponsors = _uniq(d["sponsor"] for d in det)
-    ids = {"对象": ref, **({obj[1]: obj[2]} if obj else {}), **((card or {}).get("ids") or {})}
+    ids = _ids_zh(ref, obj[1] if obj else None, (card or {}).get("ids"))
     return {
         "ref": ref, "trials_n": len(ncts), "sampled": len(det), "card_note": card_note,
         "cells": {
@@ -71,10 +118,10 @@ def _side(conn, ref: str) -> dict:
             "name_type": _uniq([NAME_TYPE.get(obj[1], obj[1])] if obj else []),
             "sponsor": sponsors,
             "disease": _uniq(c for d in det for c in d["conditions"]),
-            "phase": _uniq(p for d in det for p in d["phase"]),
-            "drug_type": _uniq([(card or {}).get("type")]),
+            "phase": _uniq(PHASE_ZH.get(p, p) for d in det for p in d["phase"]),
+            "drug_type": _uniq([TYPE_ZH.get(str((card or {}).get("type") or "").lower(), (card or {}).get("type"))]),
             "target": _uniq((card or {}).get("targets") or []),
-            "ids": [f"{k}: {v}" for k, v in ids.items() if v],
+            "ids": ids,
         },
     }
 
@@ -118,10 +165,16 @@ def same_drug_panel(conn, a: str, b: str) -> dict:
     return {"kind": "same_drug", "object": {"id": a, "name": names[0]}, "other": {"id": b, "name": names[1]}, "question": "这两个是不是同一个药？", "rule": RULE_SAME, "sections": secs}
 
 
+def _program_note_sec(origin, name):
+    t = program_note(origin, name)
+    return _sec("program_note", "程序为什么没自动认", "程序记录", teacher_only=True, **({"text": t} if t else {"empty": True}))
+
+
 def drug_link_panel(conn, object_id: str) -> dict:
     v = dlv.view(conn, object_id)
     side = v["spelling_side"]
-    secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": side["name"], "trials_n": side["trials_n"], "trials": side["trials"], "origin": clean_origin(side.get("origin"))} if ev.visible(side) else {"empty": True}))]
+    secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": side["name"], "trials_n": side["trials_n"], "trials": side["trials"]} if ev.visible(side) else {"empty": True}))]
+    secs.append(_program_note_sec(side.get("origin"), v["name"]))
     cands = [{"cid": c["cid"], "anchor": c["anchor"], "name": c["name"], "source": c["source"], "source_text": c["source_text"], "why": c["why"], "card": c["card"]} for c in v["candidates"]]
     secs.append(_sec("candidates", "程序找到的候选（最多 5 个，不是答案）", "程序按名字找的", **({"candidates": cands} if cands else {"empty": True, "note": "没有找到候选"})))
     return {"kind": "drug_link", "object": {"id": object_id, "name": v["name"]}, "ok": v["ok"], "question": "这个写法是哪个药？", "rule": RULE_LINK, "sections": secs}
@@ -136,7 +189,8 @@ def not_drug_name_panel(conn, object_id: str) -> dict:
     side = ev.sides_for(conn, object_id)[0]
     name = side.get("name") or object_id
     secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": name, "trials_n": side["trials_n"]} if side["trials_n"] else {"empty": True}))]
-    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"text": clean_origin(side["origin"])} if clean_origin(side.get("origin")) else {"empty": True})))
+    o = _program_note_sec(side.get("origin"), name)
+    secs.append({**o, "key": "origin", "title": "为什么放在待核里"})
     tr = [{"nct": t["nct"], "quote": t["quote"], "sponsor": t["sponsor"]} for t in side["trials"][:TOP_NAME]]
     secs.append(_sec("trials", "它出现在哪些试验（前 5 个，干预栏原话）", "官方登记", **({"trials": tr, "trials_n": side["trials_n"]} if tr else {"empty": True})))
     chk = conn.execute(text("SELECT value FROM atlas_claims WHERE predicate = 'drug.name_check' AND subject_id = :s ORDER BY claim_id DESC LIMIT 1"), {"s": object_id}).scalar()
