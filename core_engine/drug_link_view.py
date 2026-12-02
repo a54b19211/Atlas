@@ -13,8 +13,8 @@ from core_engine.objects import normalize_name
 
 SQL_TIMEOUT = "30s"
 MAX_CANDIDATES = 5
-SOURCE_TEXT = {"exact": "整名相同", "stripped": "去盐后相同", "dose_stripped": "去掉剂量后相同", "dev_code": "研发代号", "alias": "别名"}
-ORDER = ("exact", "stripped", "dose_stripped", "dev_code", "alias")
+SOURCE_TEXT = {"exact": "整名相同", "stripped": "去盐后相同", "earlier": "原来对上过（撤回前）", "dose_stripped": "去掉剂量后相同", "dev_code": "研发代号", "alias": "别名"}
+ORDER = ("exact", "stripped", "earlier", "dose_stripped", "dev_code", "alias")
 _CACHE: dict[str, dict] = {}
 
 
@@ -163,7 +163,7 @@ def candidates(conn, object_id: str, name: str | None = None) -> list[dict]:
             found[anchor] = (rank, source)
 
     for h in _from_identity((row[0] if row else None) or {}):
-        keep(h["anchor"], "stripped" if h["via"] == "stripped" else "exact")
+        keep(h["anchor"], "stripped" if h["via"] == "stripped" else "earlier")
     own = normalize_name(name)
     for h in lookup_names(conn, [own], ver):
         keep(h["anchor"], "exact" if h["via"] == "name" else "alias")
@@ -175,13 +175,15 @@ def candidates(conn, object_id: str, name: str | None = None) -> list[dict]:
         code = dev_code(name) or "".join(ch for ch in name.upper() if ch.isalnum())
         for h in lookup_compact(conn, code.lower(), ver) + lookup_compact(conn, code, ver):
             keep(h["anchor"], "dev_code")
-    out = []
-    for anchor, (rank, source) in sorted(found.items(), key=lambda kv: (kv[1][0], kv[0])):
+    out, seen = [], set()
+    kind_rank = {"skeleton": 0, "object": 1, "chembl": 2, "ncit": 3}  # 同一个名字在几个库里都有：底图节点优先，别的不重复列
+    for anchor, (rank, source) in sorted(found.items(), key=lambda kv: (kv[1][0], kind_rank.get(kv[0].partition(":")[0], 9), kv[0])):
         if anchor == f"object:{object_id}":
             continue
         cd = card(conn, anchor, ver)
-        if not cd or not _gate_ok(cd["name"]):
+        if not cd or not _gate_ok(cd["name"]) or normalize_name(cd["name"]) in seen:
             continue
+        seen.add(normalize_name(cd["name"]))
         out.append({"anchor": anchor, "name": cd["name"], "source": source, "source_text": SOURCE_TEXT[source], "card": cd})
         if len(out) >= MAX_CANDIDATES:
             break
@@ -217,7 +219,7 @@ def reasons_allowed(name: str, cand: dict) -> dict:
     ids = {str(v).lower() for v in (cand.get("card") or {}).get("ids", {}).values() if isinstance(v, str)}
     ids |= {str(x).lower() for v in (cand.get("card") or {}).get("ids", {}).values() if isinstance(v, list) for x in v}
     has_id = any(tok.lower() in ids for tok in name.replace("/", " ").split())
-    return {"case_space_hyphen": same_squash, "salt_form": cand["source"] in ("exact", "stripped", "dose_stripped") and not same_squash,
+    return {"case_space_hyphen": same_squash, "salt_form": cand["source"] in ("exact", "stripped", "earlier", "dose_stripped") and not same_squash,
             "same_id": has_id}
 
 
