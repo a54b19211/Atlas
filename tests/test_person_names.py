@@ -8,6 +8,8 @@ def test_registry_class_wins_when_written():
     assert pn.is_person("Novo Nordisk", "INDUSTRY") is False  # 原件写了是企业：照类型
     assert pn.is_person("Anything Goes Here", "INDIV") is True
     assert pn.is_person("Northwell Health", "OTHER") is False
+    assert pn.is_person("Morten Frost", "OTHER") is True  # “其他”类里也有个人：照保守规则
+    assert pn.is_person("Morten Frost", "UNKNOWN") is True
 
 
 def test_conservative_rule_hides_people_and_keeps_institutions():

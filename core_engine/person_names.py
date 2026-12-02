@@ -1,8 +1,9 @@
 """人的姓名不上页面（项目经理 12-02 定）：登记库里写成个人的申办方，页面上显示“个人申办（姓名不显示）”，计数照算。纯函数，不连库。
 
 怎么判是个人：
-1. 登记原件里申办方类型有写的，按类型：个人（INDIV）就是个人；写了别的类型（企业、大学、政府等）就不是。
-2. 没有类型的，用保守规则，宁可多藏：
+1. 登记原件里申办方类型有写的，按类型：个人（INDIV）就是个人；写明是企业、美国国立卫生研究院、联邦或别的政府、协作网的就不是。
+   类型是“其他”“不明”“含糊”的（登记库里不少个人申办者被归在“其他”），和没写一样，走第 2 条。
+2. 没有可用类型的，用保守规则，宁可多藏：
    - 中文：2 到 4 个汉字、不带任何机构用字（公司、医院、大学、研究、中心……）；
    - 拉丁字母：2 到 5 个词、每个词大写开头（或是首字母缩写），不带数字和 & / @，不带任何机构词（university、hospital、inc、pharma……）；
      带 Dr.、Prof.、MD、PhD 这类称谓的一律当个人。
@@ -11,6 +12,7 @@ import re
 
 MASK = "个人申办（姓名不显示）"
 PERSON_CLASS = "INDIV"
+NOT_PERSON_CLASSES = {"INDUSTRY", "NIH", "FED", "OTHER_GOV", "NETWORK"}
 
 ORG_WORDS_EN = {
     "university", "universite", "universitat", "universidad", "universita", "univ", "hospital", "hospitals", "hopital", "clinic", "clinics",
@@ -42,8 +44,10 @@ def is_person(name: str | None, sponsor_class: str | None = None) -> bool:
     if not n:
         return False
     cls = str(sponsor_class or "").strip().upper()
-    if cls:
-        return cls == PERSON_CLASS  # 原件写了类型：照类型
+    if cls == PERSON_CLASS:
+        return True
+    if cls in NOT_PERSON_CLASSES:  # 原件写明是机构：照类型
+        return False
     if CJK.search(n):
         core = re.sub(r"[\s·•．.]", "", n)
         if any(w in core for w in ORG_WORDS_CN) or re.search(r"[A-Za-z0-9（）()]", core):
