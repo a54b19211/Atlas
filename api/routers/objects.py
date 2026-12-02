@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.admin_auth import require_admin
+from config.settings import APP
 from core_engine import applications, listed, objects, programs, regulatory
 
 router = APIRouter(prefix="/api/objects", tags=["objects"])
@@ -43,10 +44,17 @@ def trial(nct: str):
 
 @router.get("/trials/{nct}/first-phase3")
 def first_phase3(nct: str):
-    """M11-R6：药 × 适应症"疑似首个三期"。30 天内有说法就返回它，没有就现查（会联网问官方登记库、追加一条说法）。"""
+    """M11-R6：药 × 适应症"疑似首个三期"。只读（ATLAS_QUERY_READONLY，默认开）：30 天内有说法就返回它（status 正常）；
+    没有就回 503，detail 里 status 为"覆盖不全"、写明缺什么和补数命令，不联网、不写库。
+    补数只走命令 `python -m core_engine.programs first-phase3`。开关关掉时恢复旧行为（现查、追加说法），只作回退。"""
     if not re.fullmatch(r"NCT\d{8}", nct.strip().upper()):
         raise HTTPException(422, "登记号格式不对")
     try:
+        if APP.ATLAS_QUERY_READONLY:
+            out = programs.first_phase3_cached(nct)
+            if out["status"] != "正常":
+                raise HTTPException(503, out)  # 非 2xx：调用方（雷达）记成"没查成"，不会当成"查过、不是首个"
+            return out
         return programs.first_phase3_of(nct)
     except programs.NoSuchTrial:
         raise HTTPException(404, "没有这个试验")

@@ -143,7 +143,11 @@ def test_official_count_retries_three_times_and_keeps_the_interval():
     assert calls[0]["query.intr"] == "HMPL-306" and calls[0]["countTotal"] == "true" and calls[0]["pageSize"] == "1"
 
 
-def test_route_returns_404_422_502_and_the_value(engine, monkeypatch):
+def test_route_with_readonly_off_returns_404_422_502_and_the_value(engine, monkeypatch):
+    """开关关掉（只作回退）时的旧行为；默认只读的行为见 test_query_readonly.py。"""
+    from config.settings import APP
+
+    monkeypatch.setattr(APP, "ATLAS_QUERY_READONLY", False)
     monkeypatch.setattr(db.session, "get_engine", lambda: engine)
     seed(engine)
     monkeypatch.setattr(programs, "official_count", Counter({"HMPL-306": 0}))

@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from loguru import logger
 
+from config.settings import APP
 from core_engine.agent_runner import get_agent_runner
 from db.agent_run_repo import (
     get_agent_run, list_agent_runs, list_runs_by_document,
@@ -634,7 +635,11 @@ async def stream_entity_merge(entity_id: int):
         result  — 最终决策（linked / escalated）
         error   — 出错
         done    — 流结束
+
+    这是 GET 却会调模型、写合并提议和运行记录：ATLAS_QUERY_READONLY 开着（默认）时拒绝，改用 POST /merge/entity。
     """
+    if APP.ATLAS_QUERY_READONLY:
+        raise HTTPException(status_code=403, detail="查询接口只读：这个 GET 会调模型、写库，已关；要跑消歧用 POST /api/agent/merge/entity/{id}")
     with get_session() as session:
         row = session.query(ExtractedEntity).filter(
             ExtractedEntity.id == entity_id,

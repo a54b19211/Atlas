@@ -3,8 +3,11 @@
 给一个含三期的试验，对它的每个（试验组药，适应症 MeSH 号）组合，用官方接口数"此前已公布的三期有几个"。至少一个组合是 0，
 就记"疑似首个三期"。只叫"疑似"：查法写在说法里（trial.first_phase3），同一个试验 30 天内不重查。
 
-    GET /api/objects/trials/{nct}/first-phase3                       （api/routers/objects.py）
-    python -m core_engine.programs first-phase3 [NCT ...] [--all-phase3] [--limit N] [--force]
+    GET /api/objects/trials/{nct}/first-phase3                       （api/routers/objects.py，只读：first_phase3_cached）
+    python -m core_engine.programs first-phase3 [NCT ...] [--all-phase3] [--limit N] [--force]   （补数：联网、留底）
+
+查询不联网、不写库（12-02）：接口只读 30 天内已有的说法，没有就答"覆盖不全"并说缺什么；联网问官方接口、追加说法
+（first_phase3_of）只由上面的补数命令显式触发。
 
 阈值在 ontology/programs.json（G2）；官方接口的地址、代理、User-Agent 读 ontology/census.json 的 official 一段。
 """
@@ -167,9 +170,45 @@ def _cached(state: dict, rules: dict, today: date) -> dict | None:
     return None
 
 
+FILL_COMMAND = "scripts/atlas.sh run core_engine.programs first-phase3 {nct}"
+
+
+def first_phase3_cached(nct: str, *, engine=None, now: datetime | None = None, rules: dict | None = None) -> dict:
+    """查询用，纯只读：不联网、不写库、不加锁，只在只读事务里读试验现有的说法。
+    status 用《09》的四态：不含三期或 30 天内有说法为"正常"；含三期而 30 天内没有说法为"覆盖不全"，missing 说缺什么、
+    fill 给补数命令（不在这里取）。Atlas 里没有这个试验抛 NoSuchTrial。"""
+    from db.session import get_engine
+
+    engine, rules = engine or get_engine(), rules or load_rules()
+    now = now or datetime.now(timezone.utc)
+    nct = nct.strip().upper()
+    oid = objects.object_id("trial", "nct", nct)
+    with engine.connect() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        try:
+            state = _state(conn, oid)
+        finally:
+            conn.rollback()
+    if state is None:
+        raise NoSuchTrial(nct)
+    if rules["phase"] not in ((state["trial.phase"] or {}).get("value") or []):
+        return {"nct": nct, "status": "正常", "applicable": False, "suspected_first": False, "checks": []}
+    hit = _cached(state, rules, _beijing_day(now))
+    if hit is not None:
+        return {"nct": nct, **hit, "cached": True, "status": "正常"}
+    last = (state[PREDICATE] or {}).get("source_date")
+    when = f"上次查是 {last.isoformat()}，已超过 {rules['cache_days']} 天" if last else "从没查过"
+    return {"nct": nct, "status": "覆盖不全", "applicable": True, "suspected_first": None, "cached": False, "checks": [],
+            "last_checked": last.isoformat() if last else None,
+            "missing": f"这个含三期的试验近 {rules['cache_days']} 天内没有'此前已公布的三期有几个'的官方登记库计数（{when}）；"
+                       "查询不联网、不写库，所以没有现查，不能说是不是首个三期。",
+            "fill": FILL_COMMAND.format(nct=nct)}
+
+
 def first_phase3_of(nct: str, *, engine=None, count=None, now: datetime | None = None, force: bool = False,
                     rules: dict | None = None) -> dict:
     """M11-R1 到 R6。不含三期：不查不留底；含三期：30 天内有说法就返回它，否则现查、留底。
+    会联网、会写库：只给补数命令（run_batch）用，查询接口用 first_phase3_cached。
     Atlas 里没有这个试验抛 NoSuchTrial；官方接口取不到抛 OfficialUnreachable（什么都不写）。"""
     from db.session import get_engine
 

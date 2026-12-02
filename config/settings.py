@@ -107,6 +107,10 @@ class _AppSettings(BaseSettings):
     # 管理接口口令（Authorization: Bearer ...）；留空则管理接口一律拒绝
     ATLAS_ADMIN_TOKEN: str = ""
 
+    # 查询类接口纯只读（12-02）：开着（默认）时 GET 接口一律不联网、不写库，没缓存就答"覆盖不全"；
+    # 联网取数、写说法只由显式的采集/补数命令做。关掉只作回退用（会恢复"查询顺手联网写库"），要主人点头
+    ATLAS_QUERY_READONLY: bool = True
+
 
 # 全局单例——整个项目统一用这个
 APP = _AppSettings()
