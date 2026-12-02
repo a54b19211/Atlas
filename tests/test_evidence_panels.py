@@ -46,7 +46,7 @@ def secs(panel):
 
 def test_country_panel_gives_every_section_and_no_initial(census):
     with census.connect() as c:
-        pn = P.country_panel(c, ORG, fda=fda_ok)
+        pn = P.country_panel(c, ORG, fda=fda_ok, sec=lambda n: [])
     s = secs(pn)
     assert pn["rule"].startswith("内地、香港、澳门算") and pn["object"]["name"] == "Alpha Pharma"
     assert s["class"]["value"] == "公司"
@@ -60,9 +60,9 @@ def test_country_panel_gives_every_section_and_no_initial(census):
 
 def test_empty_sections_say_so_and_failures_are_not_empty(census):
     with census.connect() as c:
-        none = secs(P.country_panel(c, ORG, fda=fda_none))
-        down = secs(P.country_panel(c, ORG, fda=fda_down))
-        unknown = secs(P.country_panel(c, "org:registry_name:nobody", fda=fda_none))
+        none = secs(P.country_panel(c, ORG, fda=fda_none, sec=lambda n: []))
+        down = secs(P.country_panel(c, ORG, fda=fda_down, sec=lambda n: []))
+        unknown = secs(P.country_panel(c, "org:registry_name:nobody", fda=fda_none, sec=lambda n: []))
     assert none["fda"]["empty"] is True and "unavailable" not in none["fda"]
     assert down["fda"]["unavailable"] is True and "empty" not in down["fda"]
     assert unknown["class"]["empty"] is True and "sites" not in unknown and unknown["after"]["trials"] == 0

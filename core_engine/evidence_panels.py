@@ -97,12 +97,211 @@ def _site_countries(conn, norm: str) -> tuple[list[dict], int]:
 FDA_NONE = "这一项没有资料（在美国召回名单里按名字近似找过，没找到；没找到不等于没有）"
 
 
-def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
+# ── 公司自己怎么说：fabric 已采的美国证监会披露原件（8-K、10-Q、10-K、20-F）封面，只读、只摘原话，不让模型猜 ──────────
+SEC_SOURCES = (("sec_8k", 100), ("sec_filings", 5))  # 8-K 小、封面齐；定期报告大，只在 8-K 里没找到这家时再取几份
+NOT_FOUND = "原件里没找到"
+SELF_STRENGTH = "公司披露原件（美国证监会），强"
+SELF_NONE = "在已采的美国证监会披露原件里按名字找过，没找到这家；港股、A 股的披露原件现在还摘不出这几栏"
+_SELF_CACHE: dict[str, tuple[float, list]] = {}
+_LABEL = re.compile(r"^\(.*\)$|^\(.*\)\s*\|")  # 封面上括号里的栏名
+_NUMBERISH = re.compile(r"^[\d\s|\-.]+$")  # 委员会档案号、税号、邮编
+_PHONE = re.compile(r"^[+\d()\-\s.]{7,}$")  # 电话不上页面
+_SUFFIX = re.compile(r"\b(?:ltd|limited|inc|incorporated|corp|corporation|co|company|plc|ag|sa|nv|se|llc|lp)\b\.?", re.I)
+
+
+def org_key(name: str | None) -> str:
+    """比名字用：小写、去标点和公司后缀（BEIGENE, LTD. → beigene）。"""
+    return " ".join(_SUFFIX.sub(" ", _norm(name)).split())
+
+
+def _paras(text_: str) -> list[str]:
+    return [p.strip() for p in re.split(r"\n\s*\n", text_[:30000]) if p.strip()]
+
+
+def _find(paras: list[str], pat: str) -> int:
+    rx = re.compile(pat, re.I)
+    return next((i for i, p in enumerate(paras) if rx.search(p) and p.lstrip().startswith(("(", "Name of", "Title of"))), -1)
+
+
+def cover(text_: str) -> dict:
+    """封面上公司自己写的几栏（原话，找不到的不给）：name 登记全名、juris 注册地、address 主要营业地（去掉电话）、
+    exchanges 上市的交易所、former 旧名或旧址（写 Not Applicable 之类的算没有）。纯函数。"""
+    ps = _paras(text_)
+    out: dict = {}
+    i = _find(ps, r"exact name of (?:the )?registrant")
+    if i > 0:
+        out["name"] = ps[i - 1].split(" | ")[0].strip()
+    j = _find(ps, r"jurisdiction of\s+incorporation")
+    if j > 0:
+        for p in reversed(ps[max(i + 1, 0) if i >= 0 else 0:j]):
+            cell = p.split(" | ")[0].strip()
+            if cell and not _LABEL.match(p) and not _NUMBERISH.match(cell) and cell.upper() not in ("N/A", "NOT APPLICABLE"):
+                out["juris"] = cell
+                break
+    k = _find(ps, r"address.{0,120}principal\s+executive\s+office")
+    if k > 0:
+        lines = []
+        for p in reversed(ps[max(k - 8, 0):k]):
+            if _LABEL.match(p) or (lines and _NUMBERISH.match(p) and not re.search(r"\d{4,}", p)):
+                break
+            if _PHONE.match(p) or re.match(r"^\(?registrant", p, re.I):
+                continue
+            lines.insert(0, " | ".join(c for c in p.split(" | ") if not _PHONE.match(c.strip())))
+        if lines:
+            out["address"] = "，".join(x for x in lines if x)
+    h = _find(ps, r"name of each exchange on which registered")
+    if h >= 0:
+        ex = []
+        for p in ps[h:h + 14]:
+            if re.match(r"(?i)indicate by check|securities registered pursuant to section 12\(g\)", p):
+                break
+            for c in p.split(" | "):
+                c = c.strip(" *")
+                if re.search(r"(?i)exchange|market|nasdaq|nyse", c) and len(c) < 80 and not re.search(r"(?i)name of each exchange", c) and c not in ex:
+                    ex.append(c)
+        if ex:
+            out["exchanges"] = ex
+    f = _find(ps, r"former name or former address")
+    if f > 0 and not _LABEL.match(ps[f - 1]):
+        v = ps[f - 1].strip()
+        if not re.fullmatch(r"(?i)(not applicable|n/?a|none|\(?not applicable\)?)\.?", v) and not _PHONE.match(v):
+            out["former"] = v
+    return out
+
+
+def sec_fetch(name: str) -> list[dict]:
+    """按名字在 fabric 已采的美国证监会披露原件里找：[{title, url, date, text, cik}]。只读；同一个名字一小时内不重取。"""
+    import time
+
+    key = org_key(name)
+    hit = _SELF_CACHE.get(key)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    cutoff = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = []
+    for src, limit in SEC_SOURCES:
+        if src == "sec_filings" and any(cover(r["text"]).get("juris") for r in match_records(name, out)):
+            break
+        got = _fabric("/api/fabric/records", params={"source_id": src, "is_demo": "false", "mode": "current", "limit": limit, "cutoff": cutoff,
+                                                     "terms": name[:120]})
+        for it in got.get("items", []):
+            ex = ((it.get("facts") or {}).get("extra") or {})
+            pub = it.get("source_published_at") or {}
+            out.append({"title": it.get("title") or "", "url": it.get("source_url"), "date": ex.get("filingDate") or (pub.get("value") if isinstance(pub, dict) else None),
+                        "text": it.get("clean_text") or "", "cik": str(ex.get("cik") or ""), "company": ex.get("company") or "", "form": ex.get("form") or ""})
+    if len(_SELF_CACHE) > 2000:
+        _SELF_CACHE.clear()
+    _SELF_CACHE[key] = (time.time(), out)
+    return out
+
+
+def match_records(name: str, records: list[dict]) -> list[dict]:
+    """这家公司自己的原件：封面全名或美国证监会现用名去掉后缀以后和名字相同的，再加同一个美国证监会登记号下的其他原件。纯函数。"""
+    key = org_key(name)
+    if not key:
+        return []
+    ciks = {r["cik"] for r in records if r.get("cik") and key in (org_key(cover(r["text"]).get("name")), org_key(r.get("company")))}
+    return sorted((r for r in records if r.get("cik") in ciks), key=lambda r: r.get("date") or "")
+
+
+def _src(r: dict) -> dict:
+    return {"url": r.get("url"), "date": r.get("date"), "form": r.get("form") or r.get("title", "").split(" ")[-1][:20]}
+
+
+def _same_key(key: str, v: str):
+    """前后两份比的时候怎么算“一样”：名字去后缀；地址只比三个字母以上的词（门牌号、邮编、排版不同不算变了）。"""
+    if key == "name":
+        return org_key(v)
+    if key == "address":
+        return frozenset(re.findall(r"[a-z]{3,}", _norm(v)))
+    return _norm(v)
+
+
+def self_report(name: str, records: list[dict]) -> dict:
+    """“公司自己怎么说”一栏（纯函数）：注册地、主要营业地、上市地取最新一份写了的原件的原话；改名、迁址比前后几份原件的封面得出，
+    也收封面上“旧名或旧址”那一栏。找不到的写“原件里没找到”。names 是这家在原件里用过的全部名字（给“名字相近”用）。"""
+    mine = match_records(name, records)
+    if not mine:
+        return {"section": _sec("self", "公司自己怎么说", SELF_STRENGTH, empty=True, note=SELF_NONE), "names": []}
+    covers = [(r, cover(r["text"])) for r in mine]
+    facts = []
+    for key, label in (("juris", "注册地"), ("address", "主要营业地"), ("exchanges", "上市地")):
+        got = next(((r, c) for r, c in reversed(covers) if c.get(key)), None)
+        if got:
+            v = got[1][key]
+            facts.append({"label": label, "value": "；".join(v) if isinstance(v, list) else v, **_src(got[0])})
+        else:
+            facts.append({"label": label, "value": NOT_FOUND, "missing": True})
+    changes, prev = [], None
+    for r, c in covers:
+        if prev:
+            for key, what in (("name", "改名"), ("juris", "注册地变了"), ("address", "主要营业地变了")):
+                a, b = prev[1].get(key), c.get(key)
+                if a and b and _same_key(key, a) != _same_key(key, b):
+                    changes.append({"label": what, "value": f"{prev[0].get('date') or '前一份'} 的原件写「{a}」，{r.get('date') or '后一份'} 的原件写「{b}」", **_src(r)})
+        if c.get("former"):
+            changes.append({"label": "封面上的旧名或旧址", "value": c["former"], **_src(r)})
+        if c.get("name") or c.get("juris") or c.get("address"):
+            prev = (r, c)
+    seen, uniq = set(), []
+    for x in changes:
+        if (x["label"], x["value"].split("写")[-1]) not in seen:
+            seen.add((x["label"], x["value"].split("写")[-1]))
+            uniq.append(x)
+    if not uniq:
+        uniq = [{"label": "改名、迁址", "value": NOT_FOUND, "missing": True}]
+    names = []
+    for r, c in covers:
+        for n in (c.get("name"), r.get("company")):
+            if n and org_key(n) not in {org_key(x) for x in names}:
+                names.append(n)
+    note = f"摘自 {len(mine)} 份原件的封面（{mine[0].get('date') or '?'} 到 {mine[-1].get('date') or '?'}），原话照抄，不是程序判断"
+    return {"section": _sec("self", "公司自己怎么说", SELF_STRENGTH, facts=facts, changes=uniq[:6], note=note), "names": names}
+
+
+_COMMON = {"china", "chinese", "shanghai", "beijing", "jiangsu", "zhejiang", "guangzhou", "shenzhen", "sichuan", "hospital", "university",
+           "medical", "pharmaceutical", "pharmaceuticals", "pharma", "biotech", "biotechnology", "national", "first", "peking", "affiliated",
+           "the", "people", "hong", "kong", "taiwan", "general", "center", "centre", "institute", "health", "group", "holdings"}
+PENDING_SQL = "((s.needs_review AND s.reviewed_at IS NULL) OR s.review_kind IN ('web_search', 'model'))"
+
+
+def similar_orgs(conn, org_id: str, name: str, sec_names: list[str]) -> list[dict]:
+    """名字相近、可能是同一家的其他申办方（只并排给人看，不自动并）：①同一个美国证监会登记号下用过的别的名字（原件为证）；
+    ②名字头一个词相同（头一个词够长、不是地名和行业通用词）。in_review＝它也在等人核的国别清单里。"""
+    own = org_id[len(ORG_PREFIX):] if org_id.startswith(ORG_PREFIX) else _norm(name)
+    by_sec = {org_key(n): n for n in sec_names if org_key(n) and org_key(n) != org_key(name)}
+    first = own.split()[0] if own.split() else ""
+    own_sec = next((n for n in sec_names if org_key(n) == org_key(name)), name)
+    rows = conn.execute(text(
+        f"SELECT s.name_norm, s.name, s.known_trials, {PENDING_SQL} AS in_review FROM atlas_sponsors s "
+        "WHERE s.name_norm <> :own AND (s.name_norm = ANY(:keys) OR (:first <> '' AND (s.name_norm = :first OR s.name_norm LIKE :pre))) "
+        "ORDER BY s.known_trials DESC NULLS LAST LIMIT 12"),
+        {"own": own, "keys": list(by_sec), "first": first if len(first) >= 5 and first not in _COMMON else "", "pre": f"{first} %"}).mappings().all()
+    out = []
+    for r in rows:
+        sec_name = by_sec.get(org_key(r["name"])) or by_sec.get(r["name_norm"])
+        why = (f"美国证监会同一个登记号下的原件先后用过「{own_sec}」和「{sec_name}」两个名字" if sec_name
+               else f"名字头一个词相同（{name.split()[0]}）")
+        out.append({"id": f"{ORG_PREFIX}{r['name_norm']}", "name": r["name"], "trials": r["known_trials"] or 0, "in_review": bool(r["in_review"]),
+                    "why": why, "strong": bool(sec_name)})
+    return sorted(out, key=lambda x: (not x["strong"], -x["trials"]))[:5]
+
+
+def country_panel(conn, org_id: str, fda=fda_fetch, sec=sec_fetch) -> dict:
     sp = _sponsor(conn, org_id)
     name = (sp["name"] if sp else None) or conn.execute(text("SELECT name FROM atlas_objects WHERE object_id = :o"), {"o": org_id}).scalar() or org_id
     secs = []
     cls = sp["lead_class"] if sp else None
     secs.append(_sec("class", "是公司、医院、高校还是个人", "官方栏目（登记库申办方类别）", **({"value": CLASS_ZH.get(cls, cls)} if cls else {"empty": True})))
+    sec_names: list[str] = []
+    try:
+        got_self = self_report(name, sec(name))
+        secs.append(got_self["section"])
+        sec_names = got_self["names"]
+    except Exception:  # noqa: BLE001 取不到不当成没有
+        secs.append(_sec("self", "公司自己怎么说", SELF_STRENGTH, unavailable=True, note="暂时取不到，稍后再看"))
+    sim = similar_orgs(conn, org_id, name, sec_names)
+    secs.append(_sec("similar", "名字相近的对象", "提醒，不是结论", **({"objects": sim, "note": "可能是同一家，也可能不是；只并排给你看，不会自动并，请判之前对一下"} if sim else {"empty": True})))
     try:
         got = fda(name)
         recs = [{"source": "美国药监局召回名单", "country": r["country"], "state": r["state"], "city": r["city"]} for r in got["recalls"]]
@@ -110,7 +309,7 @@ def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
         if recs:
             secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", records=recs))
         else:
-            secs.append(_sec("fda", "官方名单上的企业地址", "", empty=True, note=FDA_NONE))
+            secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", empty=True, note=FDA_NONE))
     except Exception:  # noqa: BLE001 取不到不当成没有
         secs.append(_sec("fda", "官方名单上的企业地址", "官方栏目，强", unavailable=True, note="暂时取不到，稍后再看"))
     if sp:

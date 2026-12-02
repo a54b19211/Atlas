@@ -24,7 +24,7 @@ def test_same_drug_side_by_side_marks_cells(world):
     with world.connect() as c:
         pn = DP.same_drug_panel(c, A, B)
     r = rows(pn)
-    assert [x["label"] for x in r.values()] == ["名字", "名字类型", "申办方", "病", "期", "药类型", "靶点", "编号"]
+    assert [x["label"] for x in r.values()] == ["名字", "名字类型", "申办方", "申请人（受理表、监管名单）", "受理号", "病", "期", "药类型", "靶点", "编号"]
     assert r["name"]["a"]["values"] == ["DrugA"] and r["name_type"]["a"]["values"] == ["研发代号"] and r["name"]["state"] == "only"
     assert r["sponsor"]["state"] == "same"           # 两边都在 Alpha Pharma 的试验里
     assert r["phase"]["state"] == "same"             # A: 3、2；B: 2、1 —— 有重合
