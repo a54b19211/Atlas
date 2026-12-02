@@ -222,3 +222,42 @@ def test_radiolabelled_names_are_not_linked_to_the_plain_salt():
     assert _pair("氟［18F］贝他吡注射液", "Florbetapir [18F] Injection")["skip"] == "skipped_radiolabel"
     assert _pair("氟康唑胶囊", "Fluconazole Capsules")["skip"] is None
     assert _pair("维生素B12注射液", "Cyanocobalamin Injection")["skip"] is None
+
+
+# ── 目录集的中文日期（12-03 真写在数据库那一步炸：invalid input syntax for type date: "2023年11月30日"）────────
+def test_chinese_and_other_date_spellings_become_iso_or_none():
+    from datetime import date
+
+    assert cg.iso_date("2023年11月30日") == "2023-11-30"
+    assert cg.iso_date("2023年1月5日") == "2023-01-05"
+    assert cg.iso_date(" 2023 年 11 月 30 日 ") == "2023-11-30"
+    assert cg.iso_date("２０２３年１１月３０日") == "2023-11-30"  # 全角数字
+    assert cg.iso_date("2023-11-30") == "2023-11-30" and cg.iso_date("2023-11-30T00:00:00Z") == "2023-11-30"
+    assert cg.iso_date("2023/11/30") == "2023-11-30" and cg.iso_date("2023.11.30") == "2023-11-30" and cg.iso_date("20231130") == "2023-11-30"
+    assert cg.iso_date(date(2023, 11, 30)) == "2023-11-30"
+    for bad in ("2023年2月30日", "2023年11月", "暂无", "N/A", None, ""):
+        assert cg.iso_date(bad) is None, bad
+
+
+def test_catalogue_pairs_carry_an_iso_date_and_an_unreadable_one_is_null_and_counted():
+    item = {"source_id": "cde_hymlj", "source_record_id": "r", "facts": {"extra": {"name_cn": "苯磺顺阿曲库铵注射液", "name_en": "Cisatracurium Besylate Injection",
+                                                                              "approved_on": "2023年11月30日"}}}
+    assert cg.pairs_from_item(item)[0]["source_date"] == "2023-11-30" and "source_date_raw" not in cg.pairs_from_item(item)[0]
+    item["facts"]["extra"]["approved_on"] = "待定"
+    p = cg.pairs_from_item(item)[0]
+    assert p["source_date"] is None and p["source_date_raw"] == "待定"  # 不让整批失败：写 null，预演和真写都数这一条
+    item["facts"]["extra"]["approved_on"] = None
+    assert "source_date_raw" not in cg.pairs_from_item(item)[0]
+
+
+def test_a_small_batch_draws_from_every_kind_of_unit_not_only_the_groups():
+    """12-03 预演发现：--sample 50 只抽组，甲类整名 296 个和纯英文名那条路会全量写进去。现在三种单位一起随机抽 N 个。"""
+    groups = {f"组{i}": {"status": "matched"} for i in range(30)} | {"候选": {"status": "candidate"}}
+    full = {f"整名{i}": {"status": "matched"} for i in range(300)}
+    en = [f"en{i}" for i in range(70)]
+    allowed, got_groups, units = cg.pick_units(groups, full, en, 50, 20261204)
+    assert sum(units.values()) == 50 and len(allowed) == units.get("英文", 0) and len(got_groups) == units.get("组", 0)
+    assert sum(1 for it in full.values() if it["status"] == "matched") == units.get("整名", 0)
+    assert sum(1 for g in groups.values() if g["status"] == "matched") == len(got_groups) and groups["候选"]["status"] == "candidate"
+    again = cg.pick_units({f"组{i}": {"status": "matched"} for i in range(30)}, {f"整名{i}": {"status": "matched"} for i in range(300)}, en, 50, 20261204)
+    assert again[0] == allowed and again[1] == got_groups  # 同一种子同一批

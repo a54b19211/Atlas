@@ -191,9 +191,38 @@ def pairs_from_item(item: dict) -> list[dict]:
     elif sid == "cde_hymlj":
         cn, en = (extra.get("name_cn") or "").strip(), (extra.get("name_en") or "").strip()
         if cn and en:
-            out.append({**base, "cn": cn, "en": en, "approval_no": extra.get("approval_no"), "source_date": extra.get("approved_on"),
-                        "quote": f"药品名称：{cn}\n药品名称（英文）：{en}"})
+            raw = extra.get("approved_on")
+            day = iso_date(raw)
+            p = {**base, "cn": cn, "en": en, "approval_no": extra.get("approval_no"), "source_date": day,
+                 "quote": f"药品名称：{cn}\n药品名称（英文）：{en}"}
+            if raw not in (None, "") and day is None:  # 原件日期认不出：不进库（写 null），记一笔，预演和真写都数得到
+                p["source_date_raw"] = str(raw)[:40]
+            out.append(p)
     return out
+
+
+CN_DATE = re.compile(r"^\s*(\d{4})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?\s*$")
+ISO_DATE = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$")
+COMPACT_DATE = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})\s*$")
+
+
+def iso_date(value) -> str | None:
+    """原件里的日期 → ISO（YYYY-MM-DD）：2023年11月30日、2023-11-30、2023/11/30、2023.11.30、20231130 都认；认不出、日期不存在的是 None。
+    进库的 source_date 一律先过这里（T1-03：目录集的"批准日期"是中文写法，整批真写在数据库那一步炸过）。"""
+    from datetime import date
+
+    if value is None or value == "":
+        return None
+    if isinstance(value, date):
+        return value.isoformat()[:10]
+    s = unicodedata.normalize("NFKC", str(value))
+    m = ISO_DATE.match(s) or CN_DATE.match(s) or COMPACT_DATE.match(s)
+    if not m:
+        return None
+    try:
+        return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+    except ValueError:
+        return None
 
 
 def bracket_pairs(names: dict[str, dict]) -> list[dict]:
@@ -521,6 +550,25 @@ def fullname_items(prepared: list[dict], existing: dict) -> dict[str, dict]:
     return items
 
 
+def pick_units(groups: dict, full: dict, en_keys: list[str], n: int, seed: int) -> tuple[set, set, dict]:
+    """随机小批（--sample N --seed S）：在所有要写的单位里一起随机抽 N 个——中文名的组、甲类中文整名、纯英文名那条路的英文写法。
+    没抽到的组、整名改成 not_sampled（这一遍不写不连）。返回（放行的英文写法、抽到的组、各种抽了几个）。纯函数（改 groups、full 的状态）。"""
+    units = sorted([("组", m) for m, g in groups.items() if g.get("status") in STATUS_OK] + [("整名", c) for c, it in full.items() if it.get("status") in STATUS_OK]
+                   + [("英文", k) for k in en_keys])
+    picked = set(random.Random(seed).sample(units, min(n, len(units))))
+    for kind, coll in (("组", groups), ("整名", full)):
+        for k, g in coll.items():
+            if g.get("status") in STATUS_OK and (kind, k) not in picked:
+                g["status"], g["reason"] = "not_sampled", "这一遍只写随机抽到的"
+    return {k for t, k in picked if t == "英文"}, {k for t, k in picked if t == "组"}, dict(Counter(t for t, _ in picked))
+
+
+def exact_of(full: dict[str, dict]) -> dict[str, dict]:
+    """甲类对上的中文整名 → 对上的药（查名先用它）。"""
+    return {cn: {"object_id": it["object_id"], "pair": {"source": it["pairs"][0]["source"], "record": it["pairs"][0]["record"], "en": it["pairs"][0]["en"]}}
+            for cn, it in full.items() if it.get("status") in STATUS_OK}
+
+
 def cn_index(groups: dict[str, dict]) -> dict[str, dict]:
     """中文主名 → {object_id, pair}（只含对上了的组）。"""
     out = {}
@@ -540,6 +588,7 @@ class Lookup:
         self.new_en: dict[str, str] = {}   # 补充条里要新建的药对象：对象号 → 英文键
         self.en_route = True                # 纯英文名走 M52 这条路（小类 cn_generic/en_generic）开不开
         self.en_hits: dict[str, dict] = {}  # 这条路对上的：英文键 → {object_id, name, identity}（抽检用）
+        self.en_allowed: set | None = None  # 随机小批时只放抽到的英文键；None＝不限
 
     def find(self, name: str) -> dict | None:
         info = cn_clean(name, self.cfg)
@@ -567,6 +616,8 @@ class Lookup:
             if self.existing.get("ok") is not None:
                 oid = ok_target(r, r["anchor_id"], objects.object_id("drug", "name", ei["key"]), self.existing, accept_names(ei["key"], r["identity"], idx))
                 if oid is None:
+                    return None
+                if self.en_allowed is not None and ei["key"] not in self.en_allowed:  # 随机小批：没抽到的英文名这一遍不连
                     return None
                 self.en_hits.setdefault(ei["key"], {"object_id": oid, "name": info["full"], "identity": r["identity"]})
             else:
@@ -840,7 +891,7 @@ def write_drug_claims(conn, groups: dict, batch: str | None = None, with_pairs: 
             value = {"name": cn, "salt": p["cn_info"]["salt"], "official_name": p["cn"], "forms": p["cn_info"]["forms"], "en": p["en"], "route": "fullname",
                      "pair": {"source": p["source"], "record": p["record"]}}
             if append_multi(conn, {"subject_id": it["object_id"], "predicate": "drug.name_cn", "value": value, "method": "registry", "version_id": p.get("version_id"),
-                                   "quote": (p.get("quote") or "")[:300], "source_date": (p.get("source_date") or None)}, batch):
+                                   "quote": (p.get("quote") or "")[:300], "source_date": iso_date(p.get("source_date"))}, batch):
                 stat["drug.name_cn"] += 1
     for main, g in groups.items():
         if g.get("status") in STATUS_OK:
@@ -857,7 +908,7 @@ def write_drug_claims(conn, groups: dict, batch: str | None = None, with_pairs: 
                 value = {"name": main, "salt": p["cn_info"]["salt"] if g["salt_confirmed"] else None, "official_name": p["cn"],
                          "forms": p["cn_info"]["forms"], "en": p["en"], "pair": {"source": p["source"], "record": p["record"]}}
                 if append_multi(conn, {"subject_id": oid, "predicate": "drug.name_cn", "value": value, "method": "registry",
-                                       "version_id": p.get("version_id"), "quote": (p.get("quote") or "")[:300], "source_date": (p.get("source_date") or None)}, batch):
+                                       "version_id": p.get("version_id"), "quote": (p.get("quote") or "")[:300], "source_date": iso_date(p.get("source_date"))}, batch):
                     stat["drug.name_cn"] += 1
         elif g.get("status") == "pending_multi" and with_pairs:
             objs = sorted(set(g["objects"].values()))
@@ -1013,24 +1064,27 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: 
         for g in [*groups.values(), *full.values()]:
             if g.get("status") in STATUS_OK and subclass_of(g) not in subclasses:
                 g["status"], g["reason"] = "not_in_subclasses", "这个小类没过抽检门，这一遍不写"
-    sampled = None
-    if sample:  # 只写随机抽到的对子：其余组这一遍当候选，不写、不连
-        ok_keys = sorted(m for m, g in groups.items() if g.get("status") in STATUS_OK)
-        sampled = set(random.Random(seed).sample(ok_keys, min(sample, len(ok_keys))))
-        for m in ok_keys:
-            if m not in sampled:
-                groups[m]["status"], groups[m]["reason"] = "not_sampled", "这一遍只写随机抽到的对子"
+    sampled, en_allowed, sample_units = None, None, None
+    if sample:  # 随机一小批（T1-03 改：在所有要写的单位里抽——中文名的组、甲类整名、纯英文名那条路的英文写法——不再只抽组，免得"50 组"实际写进全部整名）
+        units = []
+        if subclasses is None or EN_SUBCLASS in subclasses:
+            pre = Lookup(cn_index(groups), cfg, resolver, existing, exact_of(full))
+            with engine.connect() as conn:
+                names = {n for n in read_latest(conn, "app.drug_name").values() if n} | {n.strip('"') for n in read_latest(conn, "reg.drug_name").values() if n}
+            for n in sorted(names):
+                pre.find(n)
+            units += [("英文", k) for k in sorted(pre.en_hits)]
+        en_allowed, sampled, sample_units = pick_units(groups, full, [k for t, k in units if t == "英文"], sample, seed)
     index = cn_index(groups)
-    exact = {cn: {"object_id": it["object_id"], "pair": {"source": it["pairs"][0]["source"], "record": it["pairs"][0]["record"], "en": it["pairs"][0]["en"]}}
-             for cn, it in full.items() if it["status"] in STATUS_OK}
-    lookup = Lookup(index, cfg, resolver, existing, exact)
+    lookup = Lookup(index, cfg, resolver, existing, exact_of(full))
+    lookup.en_allowed = en_allowed
     lookup.en_route = subclasses is None or EN_SUBCLASS in subclasses
     out_spot = spot_table(groups, existing, spot_out, sampled) if spot_out else None
     ok_groups = [g for g in groups.values() if g.get("status") in STATUS_OK]
     ok_full = [it for it in full.values() if it["status"] in STATUS_OK]
-    out = {"pairs_read": len(pairs), "pairs_usable": sum(1 for p in prepared if not p["skip"]), "skipped": dict(Counter(p["skip"] for p in prepared if p["skip"])),
+    out = {"pairs_read": len(pairs), "source_date_unparsed": sum(1 for p in pairs if p.get("source_date_raw")), "source_date_unparsed_examples": sorted({p["source_date_raw"] for p in pairs if p.get("source_date_raw")})[:5], "pairs_usable": sum(1 for p in prepared if not p["skip"]), "skipped": dict(Counter(p["skip"] for p in prepared if p["skip"])),
            "cn_main_groups": len(groups), "groups_by_status": dict(Counter(g.get("status", "unresolved") for g in groups.values())),
-           "index_size": len(index), "dry_run": not apply, "sample": sample, "seed": seed, "spot_table": out_spot,
+           "index_size": len(index), "dry_run": not apply, "sample": sample, "seed": seed, "sample_units": sample_units, "spot_table": out_spot,
            "subclasses": sorted(subclasses) if subclasses is not None else "全部", "batch": batch,
            "groups_by_subclass": dict(Counter(subclass_of(g) for g in ok_groups + ok_full)),
            "candidates_by_subclass": dict(Counter(subclass_of(g) for g in [*groups.values(), *full.values()] if g.get("status") == "candidate")),
