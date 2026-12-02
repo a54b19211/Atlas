@@ -106,7 +106,7 @@ def test_company_claims_render_without_internal_codes():
                                          "valid": {"from": "未知", "to": {"not_before": "2024-10-29", "not_after": "2024-12-31"}}})
     assert member == "属于 甲公司；生效：起 未知，止 不早于 2024-10-29、不晚于 2024-12-31"
     assert op.render("org.batch_state", {"by": "pm-line2", "batch": "T1-05-x", "state": "created"}) == "按批次新建"
-    assert op.label_of("org.catalog_role") == ("目录集里的角色", "公司")
+    assert op.label_of("org.catalog_role") == ("目录集里的角色", "目录集角色")
     for p in ("org.catalog_role", "org.listing", "org.batch_state"):
         assert p in op.MULTI_VALUED
     shown = op.render("zzz.unknown", role)

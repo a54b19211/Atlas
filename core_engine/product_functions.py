@@ -20,6 +20,7 @@ STATUS = {"ok": "正常", "partial": "覆盖不全", "unresolved": "对象没认
 NOT_OPEN = "这个历史口径还没开放"
 CATALOG_FULLY_LOADED = False  # 目录集整批进对象册（阶段 2）以后改成 True，成分.产品列表 才可能报“正常”
 CLUE = "可能相关，待核对"
+SAME_NAME_NOTE = "同名公司对象（候选，待人核）"
 
 # 药学七个方向里挂在“上市产品”这一层的（《08》第三节）：制剂、质量、临床药学、药事管理。药理、生物药挂成分层，不在产品页；
 # 中药不适用于化学药品，不列。同一份原件写明了的槽位照填、带出处（第二格是取数的说法名），真没来源的写“未知”。
@@ -108,6 +109,17 @@ class DbSource:
     def sources(self, vids: list[str]) -> dict:
         return self._sources(vids)
 
+    def orgs_named(self, names: list[str]) -> dict:
+        """名字整串相同的公司对象：{名字: [{ref, name}]}。只当候选。"""
+        if not names:
+            return {}
+        out: dict = {}
+        with self._conn() as c:
+            for oid, name in c.execute(text("SELECT object_id, name FROM atlas_objects WHERE kind = 'org' AND name = ANY(:n) ORDER BY object_id LIMIT 50"),
+                                       {"n": list(names)}):
+                out.setdefault(name, []).append({"ref": oid, "name": name})
+        return out
+
 
 # ── 取数：预演文件（库里还没写）──────────────────────────────────────────
 class PreviewSource:
@@ -138,6 +150,10 @@ class PreviewSource:
     def sources(self, vids):
         s = self.ctx.get("sources") or {}
         return {v: s[v] for v in vids if v in s}
+
+    def orgs_named(self, names):
+        known = self.ctx.get("orgs_named") or {}
+        return {n: known[n] for n in names if n in known}
 
 
 # ── 一行的出处 ───────────────────────────────────────────────────────────
@@ -215,6 +231,11 @@ def product_profile(ref: str, business_date: str | None = None, known_date: str 
             rows.append(row)
     for r in rows:  # 批文、名字、属性、持有人、生产企业：目录集栏目原样
         r.setdefault("origin", P.ORIGIN["official"])
+    # 原件写的公司名和已有公司对象整串相同：只当候选（“同名公司对象，待人核”），不自动连、不算认准
+    same = src.orgs_named(sorted({r["text"] for r in rows if r["section"] in ("上市许可持有人", "生产企业")}))
+    for r in rows:
+        if r["section"] in ("上市许可持有人", "生产企业"):
+            r["same_name_orgs"] = [{**o, "note": SAME_NAME_NOTE} for o in same.get(r["text"], [])]
     rows.sort(key=lambda r: SECTION_ORDER.index(r["section"]))
     brands = {P.objects.normalize_name(r["text"]) for r in rows if r["section"] == "名字" and r["label"].startswith("商品名")}
     clues = [{"text": f"库里有一个药对象叫“{b['name']}”，名字是本产品的商品名写法：按设计应归到本产品的别名，不当成分", "ref": b["object_id"],

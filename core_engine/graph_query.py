@@ -19,7 +19,7 @@ from pathlib import Path
 from loguru import logger
 
 from config.settings import APP
-from core_engine import provenance
+from core_engine import person_names, provenance
 from core_engine.graph_build import load_rules, max_phase, phase_rank
 from core_engine.objects import drug_key, normalize_name
 
@@ -263,7 +263,8 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
     trials = defaultdict(dict)  # 药点 key → {trial key → 行}
     for r in read(f"MATCH (t:Trial)-[tt:TESTS]->(d:Drug) WHERE d.key IN $ks OPTIONAL MATCH (t)-[ss:SPONSORED_BY]->(o:Org) "
                   f"RETURN d.key AS drug, t.key AS trial, t.nct AS nct, t.phases AS phases, t.status AS status, t.first_posted AS first_posted, "
-                  f"tt{fields} AS tt, ss{fields} AS ss, o.name AS sponsor, o.key AS sponsor_key, o.country AS country",
+                  f"tt{fields} AS tt, ss{fields} AS ss, o.name AS sponsor, o.key AS sponsor_key, o.country AS country, "
+                  f"t.sponsor_class AS sponsor_class",
                   {"ks": all_keys}):
         trials[r["drug"]][r["trial"]] = r
     members = defaultdict(lambda: {"names": {}, "steps": [], "origin": None, "keys": set()})
@@ -281,7 +282,7 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
                 seen.setdefault(tk, tr)
         tl = sorted(seen.values(), key=lambda t: t["first_posted"] or "", reverse=True)
         phases = [p for t in tl for p in t["phases"] or []]
-        sponsors = sorted({t["sponsor"] for t in tl if t["sponsor"]})
+        sponsors = masked_sponsors(tl)  # 人的姓名不上页面；个人申办的各算一个，计数照算
         best = min((s["source_kind"] for s in m["steps"] if s.get("source_kind")), key=lambda x: src_order.index(x) if x in src_order else 99,
                    default=None)
         is_model = all(s.get("source_kind") == "model" for s in m["steps"])
@@ -292,7 +293,7 @@ def peers(engine, ref: str, limit: int = 200, trial_limit: int = 20, build_id: i
                     "trial_count": len(tl), "sponsors": sponsors[:50], "best_source": best, "target_model_only": is_model,
                     "target_steps": m["steps"], "own_target_steps": own.get(symbol, []),
                     "trials": [{"nct": t["nct"], "phases": t["phases"], "status": t["status"], "first_posted": t["first_posted"],
-                                "sponsor": t["sponsor"], "steps": [_step("TESTS", t["tt"]), *([_step("SPONSORED_BY", t["ss"])] if t["ss"] else [])]}
+                                "sponsor": person_names.shown(t["sponsor"], t.get("sponsor_class")), "steps": [_step("TESTS", t["tt"]), *([_step("SPONSORED_BY", t["ss"])] if t["ss"] else [])]}
                                for t in tl[:trial_limit]]})
     out.sort(key=lambda r: (-r["phase_rank"], -r["trial_count"], r["peer"] or ""))
     share = model_n / len(out) if out else 0.0
@@ -322,6 +323,15 @@ def org_activity(engine, ref: str, limit: int = 200, build_id: int | None = None
                  ["申请", "监管", "交易", "集团"])
 
 
+def masked_sponsors(trials: list[dict]) -> list[str]:
+    """（纯函数）试验清单里的申办方，按原名去重后再隐去个人姓名：两个不同的个人申办各占一行，计数和原来一样。"""
+    first = {}
+    for t in trials:
+        if t.get("sponsor") and t["sponsor"] not in first:
+            first[t["sponsor"]] = t.get("sponsor_class")
+    return [person_names.shown(n, first[n]) for n in sorted(first)]
+
+
 # ── 3. 药的全部试验、申请、监管事件，按时间排 ──────────────────────────
 def timeline(engine, ref: str, limit: int = 500, build_id: int | None = None) -> dict:
     info = graph_info(engine, build_id)
@@ -329,9 +339,9 @@ def timeline(engine, ref: str, limit: int = 500, build_id: int | None = None) ->
     fields = "{.source_kind, .ref, .date}"
     rows = read(f"MATCH (t:Trial)-[tt:TESTS]->(d:Drug) WHERE d.key IN $ks OPTIONAL MATCH (t)-[ss:SPONSORED_BY]->(o:Org) "
                 f"RETURN DISTINCT t.nct AS nct, t.phases AS phases, t.status AS status, t.first_posted AS first_posted, o.name AS sponsor, "
-                f"tt{fields} AS tt, ss{fields} AS ss", {"ks": [d["key"] for d in drug]})
+                f"t.sponsor_class AS sponsor_class, tt{fields} AS tt, ss{fields} AS ss", {"ks": [d["key"] for d in drug]})
     events = [{"kind": "trial", "date": r["first_posted"] or (r["tt"] or {}).get("date") or "", "nct": r["nct"], "phases": r["phases"],
-               "status": r["status"], "sponsor": r["sponsor"],
+               "status": r["status"], "sponsor": person_names.shown(r["sponsor"], r.get("sponsor_class")),
                "steps": [_step("TESTS", r["tt"]), *([_step("SPONSORED_BY", r["ss"])] if r["ss"] else [])]} for r in rows]
     events.sort(key=lambda e: (e["date"] == "", e["date"]))  # 日期缺的排最后
     return attach_versions(engine, info, {"drug": drug, "event_count": len(events), "events": events[:limit],

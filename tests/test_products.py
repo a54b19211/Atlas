@@ -257,3 +257,15 @@ def test_search_finds_a_product_by_its_whole_approval_number():
     assert "product:approval_cn:H20180049" in op._exact_keys("H20180049")
     assert not [k for k in op._exact_keys("H20180075;H20194001") if k.startswith("product:")]
     assert op.EXACT_BY[("product", "approval_cn")].startswith("批准文号完全相同") and op.KIND_LABEL["product"] == "上市产品"
+
+
+
+def test_same_name_company_object_is_only_a_candidate(plan):
+    """原件写的持有人名字和已有公司对象整串相同：列成“同名公司对象（候选，待人核）”，不算连上、不改来路。"""
+    ctx = {"sources": {}, "drugs": {}, "orgs_named": {"山东新华制药股份有限公司": [{"ref": "org:cn_name:山东新华制药股份有限公司", "name": "山东新华制药股份有限公司"}]}}
+    got = F.product_profile("product:approval_cn:国药准字H10910081", src=F.PreviewSource({**plan, "context": ctx}))
+    [holder] = [r for r in got["rows"] if r["section"] == "上市许可持有人"]
+    [maker] = [r for r in got["rows"] if r["section"] == "生产企业"]
+    assert holder["same_name_orgs"] == [{"ref": "org:cn_name:山东新华制药股份有限公司", "name": "山东新华制药股份有限公司", "note": "同名公司对象（候选，待人核）"}]
+    assert holder["company"] == "公司未认准" and holder["origin"] == "官方栏目原样" and "ref" not in holder
+    assert maker["same_name_orgs"] == []

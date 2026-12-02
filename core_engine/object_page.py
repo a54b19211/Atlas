@@ -16,7 +16,7 @@ from datetime import date, datetime
 import httpx
 from sqlalchemy import text
 
-from core_engine import product_functions, products, provenance
+from core_engine import person_names, product_functions, products, provenance
 
 TIMEOUT = "2s"
 PAGE = 20
@@ -47,13 +47,18 @@ PREDICATES = {
     "reg.list": ("所在名单", "监管名单"), "reg.protection": ("数据保护", "监管名单"), "reg.reg_class": ("注册分类", "监管名单"),
     "reg.spec": ("规格", "监管名单"), "reg.stage": ("阶段", "监管名单"),
     "org.country": ("所在国家", "公司"), "org.alias": ("别名", "公司"),
-    "org.catalog_role": ("目录集里的角色", "公司"), "org.listing": ("上市代码", "公司"), "org.uscc": ("统一社会信用代码", "公司"),
-    "org.member_of": ("属于哪个集团", "公司"), "org.same_as": ("是同一家", "公司"), "org.batch_state": ("写入记录", "公司"),
+    "org.catalog_role": ("目录集里的角色", "目录集角色"), "org.listing": ("上市代码", "公司"), "org.uscc": ("统一社会信用代码", "公司"),
+    "org.member_of": ("属于哪个集团", "公司"), "org.same_as": ("是同一家", "公司"), "org.batch_state": ("写入记录", "程序记录"),
     "drug.alias": ("别名", "药"), "drug.identity": ("认成了哪个药", "药"), "drug.possibly_same": ("可能是同一个，待人核", "药"),
     "drug.name_check": ("是不是药名", "药"), "drug.approval_no": ("批准文号", "药"),
 }
 OTHER = ("其他记录", "其他")
-GROUP_ORDER = ("试验", "受理", "监管名单", "公司", "药", "其他")
+GROUP_ORDER = ("试验", "受理", "监管名单", "公司", "目录集角色", "药", "其他", "程序记录")  # 程序记录放最后，不当默认那一类
+# 程序自己记的（认药、筛药名、写入批次、撤回恢复……）：库里方法是 registry，但不是官方登记原样，页面写“程序记的”
+PROGRAM_PREDICATES = {"drug.identity", "drug.name_check", "drug.possibly_same", "trial.first_phase3", "org.batch_state",
+                      "org.same_as_candidate", "org.member_of_candidate", "product.batch", "product.retracted", "product.restored"}
+ROLE_ZH = {"持有人": "上市许可持有人", "生产企业": "生产企业"}
+ROLE_ITEMS_MAX = 500
 SHORT_LIST = {"btd": "突破性治疗", "priority": "优先审评", "data_protection": "数据保护", "conditional": "附条件批准"}
 LIST_LABEL = {"btd": "突破性治疗药物名单", "priority": "优先审评名单", "data_protection": "数据保护名单", "conditional": "附条件批准名单"}
 METHOD_LABEL = {"registry": "官方登记", "reviewed": "人复核的", "model": "模型判的"}
@@ -112,9 +117,11 @@ def label_of(predicate: str) -> tuple[str, str]:
     return PREDICATES.get(predicate, OTHER)
 
 
-def method_label(method: str, value=None) -> str:
+def method_label(method: str, value=None, predicate: str | None = None) -> str:
     if method == "registry" and isinstance(value, dict) and value.get("via"):
         return "程序按规则认的"
+    if method == "registry" and predicate in PROGRAM_PREDICATES:
+        return "程序记的"
     return METHOD_LABEL.get(method, "其他")
 
 
@@ -480,10 +487,14 @@ def search(q: str, limit: int = 20, engine=None, listed_rows=None, business_date
         ids = [c["ref"] for c in cand if not c["ref"].startswith(NAME_ORG)]
         names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": ids}).all()) if ids else {}
         counts, partial = claim_counts(conn, ids[:COUNT_MAX])
+        classes = sponsor_classes(conn, [c["name"] or names.get(c["ref"], "") for c in cand if c["kind"] == "org"])
     out = []
     for c in cand:
         key = c["ref"]
-        row = {"ref": key, "kind": c["kind"], "kind_label": KIND_LABEL.get(c["kind"], "其他"), "name": c["name"] or names.get(key, ""),
+        name = c["name"] or names.get(key, "")
+        if c["kind"] == "org":  # 人的姓名不上页面
+            name = person_names.shown(name, classes.get(objects_norm(name)))
+        row = {"ref": key, "kind": c["kind"], "kind_label": KIND_LABEL.get(c["kind"], "其他"), "name": name,
                "matched_by": c["matched_by"], "nature": c["nature"], "claim_count": c.get("count", counts.get(key, 0))}
         note = c.get("note") or ("这个药是哪个药还没认准（待人核）" if key in pending else None)
         if note:
@@ -557,7 +568,7 @@ def _claim_row(r, own: bool, names: dict) -> dict:
     parts = r["value"] if r["predicate"] == "trial.site_countries" and isinstance(r["value"], list) else None
     return {"claim_id": r["claim_id"], "predicate": r["predicate"], "label": label, "group": group, "text": shown_text, "parts": parts,
             "own": own, "about_name": None if own else (names.get(r["subject_id"]) or ""), "about_ref": None if own else r["subject_id"],
-            "method": r["method"], "method_label": method_label(r["method"], r["value"]), "model_judged": r["method"] == "model",
+            "method": r["method"], "method_label": method_label(r["method"], r["value"], r["predicate"]), "model_judged": r["method"] == "model",
             "version_id": r["version_id"], "event_date": _day(r["event_date"]), "source_date": _day(r["source_date"]),
             "collected_at": r["created_at"].isoformat() if r["created_at"] else None, "quote": r["quote"] or "", "value": r["value"]}
 
@@ -652,6 +663,9 @@ def page(ref: str, block: str | None = None, group: str | None = None, cursor: i
             links = _links(conn, obj, ref, where, params, by_name)
             out.update(header=_header(conn, obj, by_name), timeline=_timeline(conn, ref, where, params, by_name, sources), links=links,
                        graph=None if by_name else _graph(conn, ref), unmatched=_unmatched(conn, obj, ref, by_name, links))
+            if obj["kind"] == "org" and not by_name:
+                out["roles"] = org_roles(conn, ref, sources)
+        mask_people(conn, out)
     if block is None and obj["kind"] == "drug":  # 药页的“上市产品”一块：成分.产品列表（T1-06）
         try:
             out["products"] = product_functions.products_block(ref, src=product_functions.DbSource(engine, sources))
@@ -660,6 +674,81 @@ def page(ref: str, block: str | None = None, group: str | None = None, cursor: i
     out["provenance"] = page_provenance(out)
     out["took_ms"] = int((time.monotonic() - t0) * 1000)
     return out
+
+
+def objects_norm(name: str) -> str:
+    from core_engine import objects
+
+    return objects.normalize_name(name or "", org=True)
+
+
+def sponsor_classes(conn, names: list[str]) -> dict:
+    """申办方规范化名 → 登记原件里的申办方类型（申办方表 atlas_sponsors 的 lead_class）；没有的不在结果里。"""
+    norms = sorted({objects_norm(n) for n in names if n})
+    if not norms:
+        return {}
+    try:
+        return {r[0]: r[1] for r in conn.execute(text("SELECT name_norm, lead_class FROM atlas_sponsors WHERE name_norm = ANY(:n) AND lead_class IS NOT NULL"),
+                                                 {"n": norms})}
+    except Exception:  # noqa: BLE001 -- 申办方表不在就只用保守规则
+        return {}
+
+
+def mask_people(conn, out: dict) -> None:
+    """人的姓名不上页面（项目经理 12-02）：申办方那几行、连着的公司、公司页自己的名字，判成个人的换成“个人申办（姓名不显示）”。
+    判法见 core_engine/person_names.py：原件写了类型的照类型，没写的保守规则，宁可多藏。原地改。"""
+    rows = [i for b in ("own", "about") for i in ((out.get("claims") or {}).get(b) or {}).get("items", []) if i.get("label") == "申办方"]
+    rows += [i for c in (out.get("claims") or {}).get("conflicts", []) if c.get("label") == "申办方" for i in c.get("items", [])]
+    orgs = [i for l in out.get("links") or [] if l.get("kind") == "org" for i in l.get("items", [])]
+    names = [r.get("text") for r in rows] + [i.get("name") for i in orgs] + ([out.get("name")] if out.get("kind") == "org" else [])
+    classes = sponsor_classes(conn, [n for n in names if n])
+    show = lambda n: person_names.shown(n, classes.get(objects_norm(n))) if n else n  # noqa: E731
+    for r in rows:
+        r["text"] = show(r.get("text"))
+    for i in orgs:
+        i["name"] = show(i.get("name"))
+    if out.get("kind") == "org":
+        out["name"] = show(out.get("name"))
+        if out["name"] == person_names.MASK:
+            out.setdefault("unmatched", [])
+            out["unmatched"] = [u for u in out["unmatched"] if u.get("kind") != "可能是同一家，待人核"]
+
+
+def org_roles(conn, ref: str, sources) -> dict:
+    """公司页按角色报数和分组（产品 12-02）：作为上市许可持有人的产品、作为生产企业的产品（目录集角色，每个批准文号算一个）、
+    作为申请人的受理号（受理信息里认到这家的）。每类分开列，每行带原件。撤销了的不算。"""
+    roles: dict = {}
+    for v, vid in conn.execute(text(
+            "SELECT DISTINCT ON (value->>'key') value, version_id FROM atlas_claims WHERE subject_id = :o AND predicate = 'org.catalog_role' "
+            "ORDER BY value->>'key', claim_id DESC"), {"o": ref}):
+        if not isinstance(v, dict) or v.get("status") == "revoked":
+            continue
+        role = ROLE_ZH.get(str(v.get("role")), str(v.get("role") or "其他角色"))
+        roles.setdefault(role, []).append({"text": f"{v.get('product') or ''}（{v.get('approval_no') or ''}）", "approval_no": v.get("approval_no"),
+                                           "product_ref": v.get("product_object_id"), "version_id": vid, "url": v.get("url")})
+    prods = [i["product_ref"] for rs in roles.values() for i in rs if i.get("product_ref")]
+    have = {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": prods})} if prods else set()
+    apps = [r[0] for r in conn.execute(text("SELECT DISTINCT subject_id FROM atlas_claims WHERE predicate = 'app.company_ref' AND value->'orgs' ? :o"),
+                                       {"o": ref})]
+    applicant = []
+    if apps:
+        latest = conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value, version_id FROM atlas_claims WHERE predicate = 'app.company_ref' "
+                                   "AND subject_id = ANY(:s) ORDER BY subject_id, claim_id DESC"), {"s": apps}).all()
+        keep = [(s, vid) for s, v, vid in latest if isinstance(v, dict) and ref in (v.get("orgs") or [])]
+        names = display_names(conn, [s for s, _ in keep])
+        applicant = [{"text": names.get(s, s.split(":")[-1]), "ref": s, "version_id": vid} for s, vid in sorted(keep)]
+    src = sources([i["version_id"] for rs in [*roles.values(), applicant] for i in rs if i.get("version_id")])
+    groups = []
+    for role in ("上市许可持有人", "生产企业", *sorted(r for r in roles if r not in ("上市许可持有人", "生产企业"))):
+        items = sorted(roles.get(role, []), key=lambda i: i["text"])
+        groups.append({"role": role, "what": "产品（批准文号）", "count": len(items),
+                       "items": [provenance.stamp({"text": i["text"], "ref": i["product_ref"] if i["product_ref"] in have else None,
+                                                   "source": src.get(i["version_id"]) or ({"url": i["url"], "title": ""} if i.get("url") else None)},
+                                                  i["version_id"]) for i in items[:ROLE_ITEMS_MAX]]})
+    groups.append({"role": "申请人", "what": "受理号", "count": len(applicant),
+                   "items": [provenance.stamp({"text": i["text"], "ref": i["ref"], "source": src.get(i["version_id"])}, i["version_id"])
+                             for i in applicant[:ROLE_ITEMS_MAX]]})
+    return {"groups": groups, "note": "按角色数：一个批准文号算一个产品，一个受理号算一个；撤销了的不算；同一家的子公司、别名不合并（公司没认准前不合）"}
 
 
 def page_provenance(out: dict) -> dict:
