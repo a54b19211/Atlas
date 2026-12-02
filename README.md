@@ -50,6 +50,8 @@ scripts/atlas.sh run migration.migrate             # 按版本号顺序执行 mi
 
 认药的名字门（`ontology/drug_name_gate.json`、`disambiguation/name_gate.py`）：整名全等、去盐后全等两级，两头的名字都要先是"一个具体的药名"才比——剂量、给药方式、剂型、组别、给药计划、对照方案、药类名、复方、说明性长句不自动连，只出候选；NCI 里不是药类的概念、字典或底图里的垃圾名字不当连接目标。已写的不合格连接用 `drug_identity revoke-gate [--apply --by 谁] [--sample N --seed S]` 撤成候选（追加不删，记谁、哪天、哪条规则；先随机一小批，不取前 N 个）；`screen-new` 把新建药对象筛成不是药名/拿不准/还没核三类（只追加）；`spot-check [--simulate] --out` 出每层 200 条的抽检表，人判完用 `spot-record` 记结果，整名全等和去盐后全等的层记录过了（每层连错不超过 1 条）才许自动连。
 
+**自动连按小类（M68，12-02 抽检不过关后）**：硬编号只指公开库登记编号（DrugBank、ChEMBL、NCI 编号）；研发代号降成规则候选里单独一小类（整名就是代号、别名表里有这种写法作旁证；去掉连字符不足 5 个字符的只出候选）。整名全等、去盐后全等按 来路（自己的名字 / 借了试验别名栏）× 目标（药库 / NCI 药类 / NCI 蛋白受体类）× 写法（单药 / 多药或说明性）分小类。每个小类单独抽 200 条，`spot-record --subclass --by-kind ai|teacher` 记账（记第几次），≤1 错才转自动连；AI 抽检通过的标"AI 抽检通过、待老师复看"（可先用，接口 `/api/inventory/counts` 的 `auto_link_audit` 带出来），老师从同一张表复看 30 条才算通过；同一小类三次不过归人核。`revoke-layer --layer hard_id|exact|stripped` 把整层现存自动连撤成候选（要有"未过"的抽检记录，只追加，`restore-layer` 可撤销）；`spot-check --simulate --layers 前缀` 按小类出抽检表。人核清单（`kind=drug_link`）按写法去重、按用处排序（撤过头的带剂量真药、卡和命中、中国申办方三期、监管名单、其余），写出确认后同写法跟着连多少；带剂量的列去掉剂量后的候选。`screen-new`、`relabel-screen` 筛新建药对象的名字（长得像研发代号的标拿不准，"Comparator:"前缀先去掉再判）。
+
 ## 人工判断（M60）
 
 人的判断是追加一条说法（`human.judgment`），读侧"最新一条算数"，所以不改旧数据。接口 `api/routers/judgments.py`，需要管理口令，复核人名随请求带上：

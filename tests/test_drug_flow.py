@@ -185,3 +185,52 @@ def test_ncit_non_drug_concepts_are_never_a_link_target_and_garbage_own_names_ne
     assert run("taxol", idx=idx)["identity"]["status"] == "matched"
     # 登记库别名栏里的垃圾叫法不拿来对
     assert run("RMC-035", {"aliases": ["solution for injection"], "tumor": None, "text": ""}, idx=idx)["identity"]["status"] == "new"
+
+
+def hard_idx():
+    idx = make_index()
+    for code, node, name in (("A001", "CHEMBL901", "CEVARETIGENE"), ("NYM032", "CHEMBL902", "177Lu-NYM032"), ("Q12", "CHEMBL903", "DEL(4Q12)"),
+                             ("AMG510", "CHEMBL904", "SOTORASIB"), ("PRO229", "CHEMBL905", "CD5L gene"), ("ZZB777", "CHEMBL906", "ZZB777")):
+        idx.skel_compact[code] = {node}
+        idx.skel_name[node] = name
+    return idx
+
+
+def frag(name, code, idx):
+    """M10 从长名字里抽出代号建的对象：名字是原话，id_value 是代号。"""
+    obj = {"object_id": "drug:dev_code:" + code, "name": name, "id_scheme": "dev_code", "id_value": code}
+    return resolve_one(obj, {"aliases": [], "tumor": None, "text": name}, idx, CFG)["identity"]
+
+
+def test_dev_code_is_a_rule_candidate_subclass_needing_whole_name_alias_evidence_same_isotope_and_not_a_combo():
+    idx = hard_idx()
+    idx.skel_names.update({"a 001": {"CHEMBL901"}, "zzb777": {"CHEMBL906"}, "nym032": {"CHEMBL902"}, "pro 229": {"CHEMBL905"}, "amg 510": {"CHEMBL904"}})
+    short = run("A-001", idx=idx)["identity"]
+    assert short["status"] == "matched" and short["via"] == "code" and short["subclass"] == "dev_code/short"  # 去掉连字符不足 5 个字符：单独一小类，永远只出候选
+    assert run("ZZB777", idx=idx)["identity"]["subclass"] == "dev_code/corroborated"
+    assert "同位素" in frag("68Ga-NYM032", "NYM032", idx)["gate"]["reason"]
+    assert "夹着别的字" in frag("Furosemide-Q12", "Q12", idx)["gate"]["reason"]
+    assert "基因" in run("PRO-229", idx=idx)["identity"]["gate"]["reason"]
+    assert "不是一个具体的药" in frag("AMG 510/Pembrolizumab", "AMG510", idx)["gate"]["reason"]  # 复方不连单药
+    no_evidence = hard_idx()  # 别名表里没有这种写法：不提候选
+    assert run("AMG-510", idx=no_evidence)["identity"]["status"] == "new"
+
+
+def test_public_ids_and_alias_tiers_carry_a_subclass_for_per_subclass_spot_checks():
+    i = run("Trastuzumab")["identity"]
+    assert i["subclass"] == "exact/own/drug_lib/plain"
+    i2 = run("Trastuzumab", {"aliases": [], "tumor": None, "text": ""})["identity"]
+    assert i2["subclass"].startswith("exact/")
+    b = run("Nasal spray dexmedetomidine", {"aliases": ["Trastuzumab"], "tumor": None, "text": ""})["identity"]
+    assert b["status"] == "matched" and b["subclass"] == "exact/borrowed/drug_lib/plain"  # 借了试验别名栏的叫法：单独一类
+
+
+def test_dose_ratio_is_not_a_combo_and_dose_tails_are_stripped_for_the_review_list():
+    from disambiguation import name_gate as g
+
+    for ok in ("gabapentin 1200mg/day", "Lidocaine 2.5mg/kg", "Erenumab 140MG/ML [Aimovig]"):
+        assert g.garbage_reason(ok) == "", ok
+    assert g.garbage_reason("Cetuximab/Gemcitabine")
+    assert g.dose_stripped("gabapentin 1200mg/day") == "gabapentin" and g.dose_stripped("Erenumab 140MG/ML [Aimovig]") == "Erenumab"
+    assert g.dose_stripped("Docetaxel") == ""
+    assert g.own_text_kind("Taclonex Ointment") == "plain" and g.own_text_kind("tramadol, acetaminophen") == "multi_text" and g.own_text_kind("Testosterone replacement") == "multi_text"

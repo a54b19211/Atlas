@@ -300,3 +300,28 @@ def test_web_search_and_model_sponsors_are_pending_with_reason_and_a_person_clic
     assert kind() == "human" and J.pending(engine=eng)["counts"]["country"] == 2
     J.do_revoke(engine=eng, judgment_id=out["judgment_id"], note="点错", by="乙")
     assert kind() == "web_search" and J.pending(engine=eng)["counts"]["country"] == 3
+
+
+def test_drug_link_list_dedupes_by_spelling_orders_by_use_lists_dose_free_candidate_and_follow_count_and_a_confirm_follows_the_spelling(world):
+    eng, _ = world
+    with eng.begin() as c:
+        for oid, name in (("drug:name:g1", "gabapentin 1200mg/day"), ("drug:name:g2", "Gabapentin 1200 mg/day"), ("drug:name:z1", "Zzz Drug"), ("drug:name:z2", "zzz-drug")):
+            obj(c, oid, "drug", name)
+        claim(c, "drug:name:g1", "drug.identity", {"anchor": {"type": "human"}, "status": "human", "step": "gate", "reason": "复方或多个药写在一起", "candidates": [],
+                                                   "checks": {}, "gate": {"side": "own", "reason": "复方或多个药写在一起"}})
+        claim(c, "drug:name:g2", "drug.identity", {"anchor": {"type": "new"}, "status": "new", "step": "none", "reason": "r", "candidates": [], "checks": {}})
+        for z in ("z1", "z2"):
+            claim(c, f"drug:name:{z}", "drug.identity", {"anchor": {"type": "human"}, "status": "human", "step": "alias_exact", "reason": "转人工", "candidates": [], "checks": {}})
+    p = J.pending(kind="drug_link", engine=eng)
+    rows = p["rows"]
+    assert p["counts"]["drug_link"] == 2 and p["drug_link_objects"] == 3  # 3 个对象，2 个写法
+    first = rows[0]
+    assert first["tier"] == 0 and first["over_revoked"] and first["candidate_name"] == "gabapentin" and first["tier_label"] == "撤过头的带剂量真药"
+    z = [r for r in rows if r["spelling"] == "zzzdrug"][0]
+    assert z["objects_n"] == 2 and z["follow_n"] == 1 and "跟着连" in z["follow_text"] and z["tier"] == 4
+    out = J.apply("link_drug", engine=eng, drug="drug:name:z1", anchor="new", note="写法确认是新药", by="张三")
+    assert out["followed"] == 1
+    assert effective(eng, "drug:name:z2", "drug.identity")[0]["step"] == "review_follow"
+    assert J.pending(kind="drug_link", engine=eng)["counts"]["drug_link"] == 1
+    J.do_revoke(engine=eng, judgment_id=out["judgment_id"], note="点错了", by="李四")
+    assert J.pending(kind="drug_link", engine=eng)["counts"]["drug_link"] == 2  # 同写法的一起回到清单

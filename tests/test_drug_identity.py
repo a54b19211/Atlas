@@ -260,3 +260,92 @@ def test_revoke_gate_is_append_only_records_who_when_rule_and_screen_new_classif
     v = rows[1]
     assert v["status"] == "human" and v["step"] == "gate" and v["by"] == "执行人甲" and v["at"] and v["rule"].startswith("drug_name_gate") and v["revoked_claim_id"]
     assert J.pending(kind="drug_link", engine=ieng)["counts"]["drug_link"] >= 1  # 进 drug_link 清单
+
+
+def test_revoke_layer_refuses_without_a_failed_record_then_revokes_with_a_pointer_to_the_spot_check_line(ieng, tmp_path):
+    f = tmp_path / "spot.jsonl"
+    with pytest.raises(ValueError):
+        di.revoke_layer(ieng, "exact", "甲", path=f)  # 没有记录：拒绝
+    di.spot_record("exact", 200, 0, "AI", "g", f)
+    with pytest.raises(ValueError):
+        di.revoke_layer(ieng, "exact", "甲", path=f)  # 最近一次过了：拒绝
+    di.spot_record("exact", 200, 15, "AI抽检员", "g", f)
+    with ieng.begin() as conn:
+        for oid, via in (("drug:name:trastuzumab", "alias"), ("drug:dev_code:SHRA1811", "code"), ("drug:dev_code:HRS7535", "alias")):
+            objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.identity", "method": "public_db", "version_id": None, "quote": "x",
+                                        "value": {"anchor": {"type": "skeleton", "node_ids": ["CHEMBL2"]}, "status": "matched", "step": "alias_exact", "via": via,
+                                                  "reason": "r", "matched_name": "m", "candidates": [], "checks": {}}})
+    dry = di.revoke_layer(ieng, "exact", "", path=f)
+    assert dry["existing_auto_links"] == 2 and dry["revoke"] == 2 and dry["claims_added"] == 0 and dry["failed_spot_check"]["line"] == 2
+    with pytest.raises(ValueError):
+        di.revoke_layer(ieng, "exact", "", apply=True, path=f)
+    one = di.revoke_layer(ieng, "exact", "执行人甲", apply=True, sample=1, seed=3, path=f)
+    assert one["revoke"] == 1 and one["claims_added"] == 1
+    with ieng.connect() as conn:
+        rows = conn.execute(text("SELECT subject_id, value FROM atlas_claims WHERE predicate='drug.identity' AND value->>'step'='spot_check_failed'")).all()
+    assert len(rows) == 1 and rows[0][1]["spot_check"]["line"] == 2 and rows[0][1]["by"] == "执行人甲" and rows[0][1]["rule"] == "revoke-layer exact"
+    assert "hard_id" not in di.tiers_passed(f) and di.last_records(f)["exact"]["pass"] is False
+    from core_engine import judgments as J
+    assert J.pending(kind="drug_link", engine=ieng)["counts"]["drug_link"] >= 1
+
+
+def test_write_identity_follows_the_ledger_for_all_three_layers():
+    i = {"status": "matched", "anchor": {"type": "skeleton"}, "via": "code", "step": "strong_id", "candidates": [], "matched_name": "m"}
+    assert di.LAYER_OF_VIA["code"] == "hard_id" and di.LAYER_OF_VIA["alias"] == "exact" and di.LAYER_OF_VIA["alias_stripped"] == "stripped"
+    assert di._pending_spot(i)["step"] == "pending_spot_check" and di._pending_spot(i)["status"] == "human"
+
+
+def test_ledger_by_subclass_ai_pass_waits_for_teacher_three_fails_close_the_subclass_and_short_dev_codes_never_pass(tmp_path):
+    f = tmp_path / "spot.jsonl"
+    sc = "exact/own/drug_lib/plain"
+    r1 = di.spot_record("exact", 200, 5, "AI", "g", f, subclass=sc)
+    assert r1["attempt"] == 1 and di.subclass_states(f)[sc]["state"] == "failed" and di.eligible_subclasses(f) == set()
+    r2 = di.spot_record("exact", 200, 1, "AI", "g", f, subclass=sc)
+    assert r2["attempt"] == 2 and di.subclass_states(f)[sc]["state"] == "ai_pass_pending_teacher"
+    assert di.eligible_subclasses(f) == {sc}  # AI 通过、待老师复看：先可以用
+    assert "待老师复看" in di.audit_status(f)["subclasses"][sc]["text"] and di.audit_status(f)["summary"]["pending_teacher"] == 1
+    di.spot_record("exact", 30, 0, "老师", "g", f, subclass=sc, by_kind="teacher")
+    assert di.subclass_states(f)[sc]["state"] == "passed"
+    di.spot_record("exact", 30, 4, "老师", "g", f, subclass=sc, by_kind="teacher")
+    assert di.subclass_states(f)[sc]["state"] == "failed" and di.eligible_subclasses(f) == set()
+    bad = "stripped/borrowed/ncit_protein/multi_text"
+    for _ in range(3):
+        di.spot_record("stripped", 200, 9, "AI", "g", f, subclass=bad)
+    assert di.subclass_states(f)[bad]["state"] == "closed_manual" and di.subclass_states(f)[bad]["attempts"] == 3
+    di.spot_record("dev_code", 200, 0, "AI", "g", f, subclass="dev_code/short")
+    assert "dev_code/short" not in di.eligible_subclasses(f)
+    assert di.last_records(f) == {}  # 小类的记录不算旧口径的大类记录
+
+
+def test_screen_flips_code_like_names_and_strips_comparator_prefix():
+    assert di.code_like("3SC009") and di.code_like("009-A1") and di.code_like("1278863A") and di.code_like("3804-250A")
+    assert not di.code_like("0.5mg") and not di.code_like("5mg") and not di.code_like("standard of care")
+    assert di.classify_name("009-A1", "name")[0] == "unsure" and di.classify_name("0.5 mg", "name")[0] == "not_drug_name"
+    assert di.classify_name("Comparator: Pembrolizumab")[0] == "unchecked" and di.classify_name("Active Comparator: group 1")[0] == "not_drug_name"
+    assert di.classify_name("对照：Docetaxel")[0] == "unchecked"
+
+
+def test_relabel_screen_appends_only_and_restore_layer_undoes_revoke_layer(ieng, tmp_path):
+    with ieng.begin() as conn:
+        for oid, name in (("drug:name:3sc009", "3SC009"), ("drug:name:comparator pembro", "Comparator: Pembrolizumab"), ("drug:name:0.5 mg", "0.5 mg")):
+            objects._upsert_object(conn, {"object_id": oid, "kind": "drug", "id_scheme": "name", "id_value": name.lower(), "name": name})
+            objects.append_claim(conn, {"subject_id": oid, "predicate": "drug.name_check", "method": "registry", "version_id": None, "quote": name,
+                                        "value": {"verdict": "not_drug_name", "by": "name_gate", "reason": "x", "gate": "g"}})
+    dry = di.relabel_screen(ieng)
+    assert dry["flip"] == 2 and dry["flip_to"] == {"unsure": 1, "unchecked": 1} and dry["claims_added"] == 0
+    out = di.relabel_screen(ieng, "甲", apply=True, sample=1, seed=1)
+    assert out["batch"] == 1 and out["claims_added"] == 1
+    with ieng.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM atlas_claims WHERE predicate='drug.name_check'")).scalar() == 4  # 只追加
+    f = tmp_path / "spot.jsonl"
+    di.spot_record("exact", 200, 15, "AI", "g", f)
+    with ieng.begin() as conn:
+        objects.append_claim(conn, {"subject_id": "drug:name:trastuzumab", "predicate": "drug.identity", "method": "public_db", "version_id": None, "quote": "x",
+                                    "value": {"anchor": {"type": "skeleton", "node_ids": ["CHEMBL2"]}, "status": "matched", "step": "alias_exact", "via": "alias",
+                                              "reason": "r", "matched_name": "m", "candidates": [], "checks": {}}})
+    assert di.revoke_layer(ieng, "exact", "甲", apply=True, path=f)["claims_added"] == 1
+    back = di.restore_layer(ieng, "exact", "乙", apply=True)
+    assert back["restore"] == 1 and back["claims_added"] == 1
+    with ieng.connect() as conn:
+        v = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity' ORDER BY claim_id DESC LIMIT 1")).scalar()
+    assert v["status"] == "matched" and v["restored_by"] == "乙"

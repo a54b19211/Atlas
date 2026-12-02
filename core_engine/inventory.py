@@ -42,7 +42,7 @@ def counts(engine=None) -> dict:
         drug_total = int(kinds.get("drug", 0))
         excluded = _drugs_excluded(conn)
     kinds["drug"] = drug_total - excluded["removed"]  # 药多少个＝去重后的：不是药名的、并到别的对象上的、挂到底图同一个药的多余对象都不数（产品 12-01 夜）
-    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "trials_linked": int(linked),
+    return {"kinds": {kind: int(kinds.get(kind, 0)) for kind in KINDS}, "drugs_detail": {"objects": drug_total, **excluded}, "auto_link_audit": _audit(), "trials_linked": int(linked),
             "predicates": {name: int(predicates.get(name, 0)) for name in PREDICATES},
             "china_orgs": int(china), "jiangsu_orgs": None, "drugs_with_target": None, "graph": graph}
 
@@ -67,6 +67,16 @@ def _drugs_excluded(conn) -> dict:
     out = {k: int(v or 0) for k, v in row.items()}
     out["removed"] = out["either"] + out["skeleton_dup"]
     return out
+
+
+def _audit() -> dict:
+    """认药自动连各小类的抽检状态（页面药数旁照实写："AI 抽检通过、待老师复看"等）。账在 /data/atlas-audit/spot_check.jsonl，读不到就是空。"""
+    try:
+        from core_engine.drug_identity import audit_status
+
+        return audit_status()
+    except Exception:  # noqa: BLE001
+        return {"subclasses": {}, "summary": {}}
 
 
 GRAPH_KINDS = ("drug", "gene", "disease", "pathway")

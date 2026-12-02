@@ -264,6 +264,48 @@ def _library_gate(idx: DrugIndex, hit: dict) -> str:
     return f"对面的名字不是药名（{r}）" if r else ""
 
 
+_NCIT_DRUG_SEM = {"Pharmacologic Substance", "Organic Chemical", "Antibiotic", "Clinical Drug", "Vitamin", "Hormone", "Inorganic Chemical", "Biologically Active Substance"}
+
+
+def _flat_evidence(idx: DrugIndex, own: str) -> set[str]:
+    """名字规整（小写、去连字符空格下划线）后，在底图、ChEMBL、NCI 的别名表里原样写着的，对上的是哪些命中键。研发代号的旁证。"""
+    cache = idx.__dict__.get("_flat_cache")
+    if cache is None:
+        cache = {}
+        for table, mk in ((idx.skel_names, lambda n: skel_anchor(idx, n)["key"]), (idx.chembl_names, lambda c: chembl_anchor(idx, c)["key"]),
+                          (idx.ncit_names, lambda c: ncit_anchor(c)["key"])):
+            for k, vals in table.items():
+                f = re.sub(r"[\s\-_]", "", k)
+                for v in vals:
+                    cache.setdefault(f, set()).add(mk(v))
+        idx.__dict__["_flat_cache"] = cache
+    return cache.get(re.sub(r"[\s\-_]", "", normalize_name(own)), set())
+
+
+def _subclass(idx: DrugIndex, chosen: dict, obj: dict, names: list[str], cfg: dict) -> str:
+    """自动连的小类（抽检单位）：公开库编号按库分；研发代号分"短（去连字符不足 5 个字符，永远只出候选）"和"有旁证"两类；
+    整名全等、去盐后全等按 来路（我们自己的名字对上 / 借了试验别名栏的叫法）× 目标（药库 / NCI 药类 / NCI 蛋白受体类）× 写法（单药 / 多药或说明性写法）分。"""
+    via = chosen["via"]
+    if via == "public_id":
+        n = str(chosen["name"]).upper()
+        return "public_id/" + ("drugbank" if DB_ID.match(n) else "chembl" if CHEMBL_ID.match(n) else "ncit" if NCIT_ID.match(n) else "other")
+    if via == "code":
+        return "dev_code/short" if len(re.sub(r"[^A-Za-z0-9]", "", str(chosen["name"]))) < 5 else "dev_code/corroborated"
+    tier = "exact" if via == "alias" else "stripped"
+    own = {normalize_name(n) for n in names}
+    if via == "alias_stripped":
+        salts = cfg.get("salt_words", [])
+        own |= {normalize_name(strip_forms(n, cfg, sl) or n) for n in names for sl in (None, salts)}
+    source = "own" if chosen["name"] in own else "borrowed"
+    a = chosen["anchor"]
+    if chosen["ns"] == "ncit":
+        sem = set(idx.ncit_info.get(a.get("code", ""), {}).get("semantic") or [])
+        target = "ncit_drug" if sem & _NCIT_DRUG_SEM else "ncit_protein"
+    else:
+        target = "drug_lib"
+    return f"{tier}/{source}/{target}/{name_gate.own_text_kind(obj.get('name') or '')}"
+
+
 # ── 一个名字走完 ──────────────────────────────────────────────────────
 def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | None = None) -> dict:
     """obj：{object_id, name, id_scheme, id_value}；ctx：{aliases, tumor, text}。
@@ -353,6 +395,28 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
             ident = _identity("human", {"type": "human"}, "gate", f"名字不像一个具体的药名（{bad[1]}），不自动连，出候选", chosen["name"], candidates)
             ident["gate"] = {"side": "own", "reason": bad[1], "version": name_gate.load_gate()["version"]}
             return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
+        own_ = obj.get("name") or ""
+        if name_gate.isotopes_of(own_) != name_gate.isotopes_of(chosen["name"]):
+            candidates.append({"kind": chosen["ns"], "ref": chosen["key"], "name": chosen["name"], "why_not_auto": "gate_name", "why": "同位素标记不同"})
+            ident = _identity("human", {"type": "human"}, "gate", "同位素标记不同，不自动连，出候选", chosen["name"], candidates)
+            ident["gate"] = {"side": "own", "reason": "同位素标记不同", "version": name_gate.load_gate()["version"]}
+            return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
+    if chosen and chosen["via"] == "code":
+        # 研发代号不是硬编号（产品 12-02）：只算规则候选里单独一小类。提候选要：整串一致（规整大小写、连字符、空格后名字就是这个代号）、
+        # 底图或字典的别名表里有这种写法作旁证（同一申办方的旁证本版没有数据）、不是复方、同位素一致、对面是药。
+        a_ = chosen["anchor"]
+        lib = (idx.skel_name.get((a_.get("node_ids") or [""])[0]) or "") if a_["type"] == "skeleton" else \
+              (idx.chembl_info.get(a_.get("chembl_id", ""), {}).get("name") or "") if a_["type"] == "chembl" else idx.ncit_info.get(a_.get("code", ""), {}).get("name", "")
+        own = obj.get("name") or obj.get("id_value") or ""
+        bad = name_gate.hard_id_reason(own, chosen["name"], code_of(own, words), lib, idx.ncit_info.get(a_.get("code", ""), {}).get("semantic"), a_["type"] == "ncit")
+        if bad:
+            candidates.append({"kind": chosen["ns"], "ref": chosen["key"], "name": lib or chosen["name"], "why_not_auto": "gate_hard_id", "why": bad})
+            ident = _identity("human", {"type": "human"}, "gate", f"代号命中但不提候选（{bad}）", lib or chosen["name"], candidates)
+            ident["gate"] = {"side": "hard_id", "reason": bad, "version": name_gate.load_gate()["version"]}
+            return _out(ident, "registry", STATUS_AMBIGUOUS, "", 0.0, log)
+        if chosen["key"] not in _flat_evidence(idx, own):
+            ident = _identity("new", {"type": "new"}, "none", "代号对上了，但底图或字典的别名表里没有这种写法作旁证，不提候选", "", candidates)
+            return _out(ident, "registry", STATUS_NEW_ENTITY, "", 0.0, log)
     if not chosen and not ambiguous and dropped:  # 能对上的都是垃圾名字或不是药的概念：只出候选
         why = dropped[0][1]
         ident = _identity("human", {"type": "human"}, "gate", f"对面不是药（{why}），不当连接目标，出候选", dropped[0][0]["name"], candidates + gate_cands)
@@ -373,6 +437,7 @@ def resolve_one(obj: dict, ctx: dict, idx: DrugIndex, cfg: dict, words: dict | N
         ident = _identity("matched", chosen["anchor"], step, f"{chosen['via']} 命中 {chosen['name']}" + ("（去掉了剂型词或盐的后缀词）" if stripped else ""), chosen["name"], candidates, checks)
         if also:
             ident["also"] = sorted(set(also))
+        ident["subclass"] = _subclass(idx, chosen, obj, names, cfg)  # 规则按小类分，每个小类单独抽检、单独转自动连（M68，12-02）
         ident["via"] = chosen["via"]  # 怎么对上的：public_id、code（硬编号）、alias（整名全等）、alias_stripped（去剂型词和成盐写法后全等）；抽检按它分层
         if stripped:
             ident["dosage_form"], ident["salt"] = stripped_info["dosage_form"], stripped_info["salt"]  # 另记剂型；对象上的原名不改

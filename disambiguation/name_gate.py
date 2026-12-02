@@ -13,6 +13,8 @@ from functools import lru_cache
 from pathlib import Path
 
 GATE_FILE = Path(__file__).resolve().parents[1] / "ontology" / "drug_name_gate.json"
+DOSE_RATIO = re.compile(r"\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|ug|µg|ml|iu|%|u|units?)\s*/\s*(?:kg|day|d|ml|m2|h|hr|l|dl|week|wk|dose|24\s*hr?)(?![a-z])", re.IGNORECASE)
+THERAPY_WORDS = {"therapy", "treatment", "replacement", "block", "media", "feeding", "application", "regimen", "protocol", "combination", "vs", "versus"}
 TOKEN = re.compile(r"[a-z]+|\d+(?:\.\d+)?")
 CODE_LIKE = re.compile(r"(?<![a-z0-9])[a-z]{1,6}[- ]?\d{2,}[a-z]{0,2}(?![a-z0-9])")  # 研发代号的样子（q21d 这类给药计划另由下面的规则拦）
 
@@ -48,7 +50,7 @@ def garbage_reason(name: str, side: str = "own") -> str:
     if not has_code and any(t in g["_class"] for t in tokens):
         return "药类名，不是一个具体的药"
     if side == "own":
-        outer = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", s)  # 括号里写的是剂量、成分、编号说明，不算
+        outer = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", DOSE_RATIO.sub(" ", s))  # 括号里写的是剂量、成分、编号说明，不算；mg/kg、mg/day 这类剂量写法里的斜杠不是复方
         if any(sep in outer for sep in g["own_combo_separators"]):
             return "复方或多个药写在一起"
         if re.match(r"^(a|an|the)\s", s):
@@ -63,3 +65,46 @@ def garbage_reason(name: str, side: str = "own") -> str:
 def ncit_ok(semantic: list[str] | None) -> bool:
     allow = set(load_gate()["ncit_semantic_allow"])
     return any(x in allow for x in (semantic or []))
+
+
+def isotopes_of(name: str) -> set[str]:
+    """名字里的同位素标记（68Ga、177Lu、[18F] 这类）；有的话和对面不一致就不是同一个药。"""
+    g = load_gate()
+    text = unicodedata.normalize("NFKC", name or "")
+    return {iso for iso in g["hard_id"]["isotopes"] if re.search(r"(?<![A-Za-z0-9])\[?" + re.escape(iso) + r"\]?(?![a-z0-9])", text)}
+
+
+def hard_id_reason(own_name: str, code: str, code_of_name: str, lib_name: str, ncit_semantic: list[str] | None, is_ncit: bool) -> str:
+    """代号命中（硬编号层）要过的门，过了返回空串。code_of_name：整个名字规整后的代号（名字不止是代号时是空串）。"""
+    g = load_gate()
+    why = garbage_reason(own_name, "own")
+    if why:
+        return f"名字不是一个具体的药（{why}）"
+    if isotopes_of(own_name) != isotopes_of(lib_name):
+        return "同位素标记不一致"
+    if code_of_name != code:
+        return "名字不止是一个代号（夹着别的字），不按包含或前缀对"
+    if is_ncit and not ncit_ok(ncit_semantic):
+        return "对面是 NCI 里的非药概念"
+    if re.search(r"(?<![a-z])(" + "|".join(g["hard_id"]["not_drug_words"]) + r")(?![a-z])", (lib_name or "").lower()):
+        return "对面是基因、抗原、受体或靶点，不是药"
+    return ""
+
+
+def own_text_kind(name: str) -> str:
+    """名字的写法：multi_text（逗号、with、and、+、/、vs，或带疗法、治疗、替代、方案这类词：多药共写或说明性写法）还是 plain。给小类用。"""
+    t = unicodedata.normalize("NFKC", name or "").lower()
+    t = DOSE_RATIO.sub(" ", re.sub(r"(?<=\d),(?=\d{3})", "", t))
+    if re.search(r"[,;+/]|(?<![a-z])(with|and|plus|vs\.?|versus)(?![a-z])", t) or set(TOKEN.findall(t)) & THERAPY_WORDS:
+        return "multi_text"
+    return "plain"
+
+
+def dose_stripped(name: str) -> str:
+    """带剂量写法去掉剂量尾巴后的样子（给人核清单当候选）：gabapentin 1200mg/day → gabapentin；没有变化返回空串。"""
+    t = unicodedata.normalize("NFKC", name or "").strip()
+    u = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", t)
+    u = DOSE_RATIO.sub(" ", u)
+    u = re.sub(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|ug|µg|ml|iu|%|u|units?)(?![a-z])", " ", u, flags=re.IGNORECASE)
+    u = re.sub(r"\s+", " ", u).strip(" ,;")
+    return u if u and u.lower() != t.lower() else ""

@@ -9,6 +9,7 @@
 """
 import json
 import re
+from collections import Counter
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -262,7 +263,31 @@ def judge_same_drug(conn, *, drug_a: str, drug_b: str, verdict: str, keep: str |
 
 
 # ── 认药：人定一个转人工/被驳回/骨架节点候选的药认到哪里 ────────────────────
-def judge_link_drug(conn, *, drug: str, anchor: str, note: str, by: str, expect_claim_id: int | None = None, **_) -> dict:
+def spelling_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def spelling_followers(conn, drug: str, parsed: dict) -> list[dict]:
+    """同一个写法（去掉大小写、空格、标点后完全相同）、现在还在等人核（转人工、驳回、新药、没有认药结果）的其他药对象：人确认一个写法，它们跟着连。"""
+    name = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id=:o"), {"o": drug}).scalar()
+    key = spelling_key(name)
+    if len(key) < 3:
+        return []
+    rows = conn.execute(text(
+        "SELECT o.object_id, i.value, i.method FROM atlas_objects o LEFT JOIN LATERAL (SELECT value, method FROM atlas_claims c WHERE c.subject_id = o.object_id "
+        "AND c.predicate = 'drug.identity' ORDER BY c.claim_id DESC LIMIT 1) i ON TRUE WHERE o.kind = 'drug' AND o.object_id <> :d "
+        "AND regexp_replace(lower(o.name), '[^a-z0-9]', '', 'g') = :k LIMIT 2000"), {"d": drug, "k": key}).mappings().all()
+    own = parsed.get("object_id")
+    out = []
+    for r in rows:
+        v = r["value"] or {}
+        if r["object_id"] == own or r["method"] == "reviewed" or v.get("status") not in (None, "human", "rejected_by_check", "new"):
+            continue
+        out.append({"object_id": r["object_id"], "value": r["value"], "method": r["method"]})
+    return out
+
+
+def judge_link_drug(conn, *, drug: str, anchor: str, note: str, by: str, expect_claim_id: int | None = None, follow: bool = True, **_) -> dict:
     """anchor 写法同 drug_identity review：skeleton:节点编号 / ncit:编号 / chembl:编号 / object:对象编号 / new（认成新药）。
     写 drug.identity（来路 reviewed，step=review，带 judgment_id），留痕 human.judgment；撤销时把原来那条原样再追加一遍。"""
     from core_engine.drug_identity import parse_anchor
@@ -283,15 +308,20 @@ def judge_link_drug(conn, *, drug: str, anchor: str, note: str, by: str, expect_
     if prev and prev["method"] == "reviewed" and (prev["value"] or {}).get("step") == "review":
         raise JudgmentError("already", "这个药已经有人判过了；要改先撤销")
     trials = drug_trials(conn, [drug]).get(drug, [])
+    followers = spelling_followers(conn, drug, parsed) if follow else []
+    restore = [{"subject": drug, "predicate": "drug.identity", "value": (prev or {}).get("value"), "method": (prev or {}).get("method") or "registry"}]
+    restore += [{"subject": f["object_id"], "predicate": "drug.identity", "value": f["value"], "method": f["method"] or "registry"} for f in followers]
     jv = {"kind": KIND_LINK_DRUG, "action": "confirm", "by": by, "at": _now(), "note": note, "object": drug, "other": None,
-          "target": {"anchor": anchor}, "restore": [{"subject": drug, "predicate": "drug.identity", "value": (prev or {}).get("value"),
-                                                    "method": (prev or {}).get("method") or "registry"}],
-          "effects": {"trials": len(trials)}}
+          "target": {"anchor": anchor, "followed": [f["object_id"] for f in followers]}, "restore": restore,
+          "effects": {"trials": len(trials), "followed": len(followers)}}
     jid = _insert(conn, drug, "human.judgment", jv, note)
     ident = {"anchor": parsed, "status": "new" if parsed["type"] == "new" else "matched", "step": "review", "reason": f"人工复核（{by}）：{note}",
              "matched_name": obj["name"], "candidates": [], "checks": {"tumor_class": "na", "form": "na"}, "judgment_id": jid, "by": by, "at": jv["at"]}
     _insert(conn, drug, "drug.identity", ident, note)
-    return {"judgment_id": jid, "affected": {"trials_n": len(trials), "scope": "drug", "object_id": drug, "trials": trials[:500]}}
+    for f in followers:
+        _insert(conn, f["object_id"], "drug.identity", {**ident, "step": "review_follow", "reason": f"人工复核（{by}）：同写法跟着连：{note}", "follows": drug}, note)
+    return {"judgment_id": jid, "followed": len(followers),
+            "affected": {"trials_n": len(trials), "scope": "drug", "object_id": drug, "trials": trials[:500]}}
 
 
 # ── 撤销 ──────────────────────────────────────────────────────────────
@@ -408,6 +438,63 @@ def do_revoke(engine=None, **kw) -> dict:
         return {"ok": True, **revoke(conn, **kw)}
 
 
+# ── 认药人核清单：按写法去重、按用处排序 ─────────────────────────────────────
+TIER_LABEL = {0: "撤过头的带剂量真药", 1: "现有卡和命中里的药", 2: "中国申办方三期试验里的药", 3: "监管名单里的药", 4: "其余"}
+CARD_DRUGS_FILE = "/data/atlas-audit/card_drugs.txt"  # 雷达那边现有卡和命中里的药对象编号，一行一个（雷达导出放在这里；没有这个文件，第 1 档是 0）
+DOSE_RATIO_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|ug|µg|ml|iu|%|u)\s*/\s*(?:kg|day|d|ml|m2|h|hr|l|dl|week|wk|dose)(?![a-z])", re.IGNORECASE)
+
+
+def drug_priority(conn, drug_ids: list[str], dt: dict) -> dict[str, int]:
+    """每个药对象的用处档（越小越靠前）：1 现有卡和命中里的药（读 CARD_DRUGS_FILE）；2 中国申办方（普查盘）三期试验里的药；3 监管名单里的药；4 其余。"""
+    import os
+
+    cards = set()
+    if os.path.exists(CARD_DRUGS_FILE):
+        cards = {x.strip() for x in open(CARD_DRUGS_FILE, encoding="utf-8") if x.strip()}
+    p3 = set()
+    if conn.execute(text("SELECT to_regclass('atlas_census_members') IS NOT NULL")).scalar():
+        p3 = {r[0] for r in conn.execute(text(
+            "SELECT nct FROM atlas_census_members WHERE pull_id = (SELECT max(pull_id) FROM atlas_census_pulls WHERE ok) AND phases ? 'PHASE3'"))}
+    reg = {r[0] for r in conn.execute(text(
+        "SELECT DISTINCT value->>'object_id' FROM atlas_claims WHERE predicate = 'reg.drug' AND value->>'object_id' IS NOT NULL"))}
+    out = {}
+    for d in drug_ids:
+        out[d] = 1 if d in cards else 2 if p3 & set(dt.get(d, [])) else 3 if d in reg else 4
+    return out
+
+
+def link_groups(links: list[dict], dt: dict, prio: dict) -> list[dict]:
+    """转人工、驳回、候选的药对象按写法去重成一个个写法：每个写法一行，带这个写法下几个药对象、用处档、候选写法（去掉剂量后的样子）。"""
+    groups: dict[str, dict] = {}
+    for x in links:
+        key = spelling_key(x["name"]) or x["subject_id"]
+        over = x.get("step") == "gate" and (x.get("gate_reason") or "").startswith("复方") and bool(DOSE_RATIO_RE.search(x["name"] or ""))
+        why = ("检查没过，驳回自动认：" if x["status"] == "rejected_by_check" else "转人工：") + (x["reason"] or "")
+        if x["merge_cand"]:
+            why = "底图上几个节点可能是同一个药，只出候选：" + (x["reason"] or "")
+        if over:
+            why = "带剂量的写法，被当成复方撤过头了；去掉剂量后的写法见候选：" + (x["reason"] or "")
+        g = groups.get(key)
+        tier = 0 if over else prio.get(x["subject_id"], 4)
+        if g is None:
+            groups[key] = {"object_id": x["subject_id"], "name": x["name"], "spelling": key, "reason": why, "objects_n": 1, "tier": tier,
+                           "ncts": sorted(set(dt.get(x["subject_id"], []))), "over_revoked": over, "subclass": x.get("subclass"),
+                           "candidate_name": name_gate_dose_stripped(x["name"])}
+        else:
+            g["objects_n"] += 1
+            g["ncts"] = sorted(set(g["ncts"]) | set(dt.get(x["subject_id"], [])))
+            g["over_revoked"] = g["over_revoked"] or over
+            if tier < g["tier"]:
+                g["tier"], g["object_id"], g["name"], g["reason"] = tier, x["subject_id"], x["name"], why
+    return list(groups.values())
+
+
+def name_gate_dose_stripped(name: str) -> str:
+    from disambiguation import name_gate
+
+    return name_gate.dose_stripped(name)
+
+
 # ── 等人核清单 ────────────────────────────────────────────────────────
 def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     """三类待判断：模型判成中国但标了要复核且无复核结论的公司；最新一条 drug.possibly_same 仍是"待人核"的药对（两边只算一对）；
@@ -440,6 +527,7 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
             "ORDER BY n.subject_id")).mappings()]
         links = [dict(r) for r in conn.execute(text(
             "SELECT i.subject_id, i.value->>'status' AS status, i.value->>'reason' AS reason, o.name, i.value->'candidates' AS cands, "
+            "i.value->>'step' AS step, i.value->'gate'->>'reason' AS gate_reason, i.value->>'subclass' AS subclass, "
             "(i.value ? 'merge_candidate') AS merge_cand FROM (SELECT DISTINCT ON (subject_id) subject_id, value, method FROM atlas_claims "
             "WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC) i JOIN atlas_objects o ON o.object_id = i.subject_id "
             "WHERE i.value->>'status' IN ('human', 'rejected_by_check') AND i.method <> 'reviewed' ORDER BY i.subject_id")).mappings()]
@@ -448,11 +536,13 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
         ot = org_trials(conn, [f"org:registry_name:{o['name_norm']}" for o in orgs]) if kind in (None, "country") else {}
         dids = sorted({x for p in pairs for x in p} | {u["subject_id"] for u in unsure} | {x["subject_id"] for x in links})
         dt = drug_trials(conn, dids) if kind != "country" else {}
+        prio = drug_priority(conn, [x["subject_id"] for x in links], dt) if links else {}
     with (engine or get_engine()).connect() as conn:
         _timeout(conn)
         companies = co.pending_rows(conn)  # 每一对最新一条、同药桥最前（M66）
+    groups = link_groups(links, dt, prio)
     counts = {"country": len(orgs) + len(fda), "same_drug": len(pairs), "not_drug_name": len(unsure), "same_company": companies["count"],
-              "drug_link": len(links)}
+              "drug_link": len(groups)}
     counts["total"] = sum(counts.values())
 
     def row(k, oid, name, other, other_name, reason, ncts):
@@ -480,16 +570,22 @@ def pending(kind: str | None = None, limit: int = 2000, engine=None) -> dict:
     if kind in (None, "not_drug_name"):
         for u in unsure:
             rows.append(row("not_drug_name", u["subject_id"], u["name"], None, None, u["reason"] or "模型拿不准是不是药名", dt.get(u["subject_id"], [])))
+    link_rows = []
     if kind in (None, "drug_link"):
-        for x in links:
-            why = ("检查没过，驳回自动认：" if x["status"] == "rejected_by_check" else "转人工：") + (x["reason"] or "")
-            if x["merge_cand"]:
-                why = "底图上几个节点可能是同一个药，只出候选：" + (x["reason"] or "")
-            rows.append(row("drug_link", x["subject_id"], x["name"], None, None, why[:300], dt.get(x["subject_id"], [])))
+        for g in groups:
+            r = row("drug_link", g["object_id"], g["name"], None, None, g["reason"][:300], g["ncts"])
+            r.update({"tier": g["tier"], "tier_label": TIER_LABEL[g["tier"]], "spelling": g["spelling"], "objects_n": g["objects_n"],
+                      "follow_n": g["objects_n"] - 1, "follow_text": f"确认后，同写法的另外 {g['objects_n'] - 1} 个药对象跟着连" if g["objects_n"] > 1 else "只有这一个写法",
+                      "candidate_name": g["candidate_name"], "over_revoked": g["over_revoked"], "subclass": g["subclass"]})
+            link_rows.append(r)
     if kind in (None, "same_company"):
         rows += companies["rows"]
     rows.sort(key=lambda r: (not r.get("first"), -r["trials"], r["object"]["name"] or "", r["object"]["id"]))
-    return {"counts": counts, "rows": rows[:limit]}
+    link_rows.sort(key=lambda r: (r["tier"], -r["trials"], r["object"]["name"] or ""))
+    rows += link_rows
+    tiers = Counter(g["tier"] for g in groups)
+    return {"counts": counts, "rows": rows[:limit], "drug_link_objects": len(links),
+            "drug_link_tiers": {TIER_LABEL[t]: tiers[t] for t in sorted(TIER_LABEL)}}
 
 
 # ── 留痕 ──────────────────────────────────────────────────────────────
