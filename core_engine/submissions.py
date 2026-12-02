@@ -60,6 +60,44 @@ def _pair(kind: str, payload: dict) -> tuple[str, str | None]:
     return payload["org_a"], payload["org_b"]
 
 
+def judgment_key(kind: str, a: str, b: str | None) -> str:
+    x, y = sorted((a, b or ""))
+    return f"{kind}|{x}|{y}"
+
+
+def claim(*, task: str, assignee: str, group_id: str, want: int, candidates: list[dict], engine=None) -> dict:
+    """按候选的顺序给这个人分条：每条最多分给两个人、他没分到过、两边都有出处（判断）才分；分到够数为止。返回他全部分到的条。"""
+    if task not in ("judgment", "label"):
+        raise ReviewError(400, "bad_task", "没有这种任务")
+    new = 0
+    with _engine(engine).begin() as conn:
+        _timeout(conn)
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('review_assignments'))"))  # 同时分条的人排队，免得同一条分给第三个人
+        have = {r[0] for r in conn.execute(text("SELECT item_key FROM review_assignments WHERE task=:t AND assignee=:a"), {"t": task, "a": assignee})}
+        for c in candidates:
+            if new >= want:
+                break
+            key = c["key"]
+            if key in have:
+                continue
+            if conn.execute(text("SELECT count(*) FROM review_assignments WHERE task=:t AND item_key=:k"), {"t": task, "k": key}).scalar_one() >= 2:
+                continue
+            if task == "judgment" and not ev.all_visible(ev.sides_for(conn, c["object_id"], c.get("other_id"))):
+                continue
+            conn.execute(text("INSERT INTO review_assignments (task, item_key, assignee, group_id) VALUES (:t, :k, :a, :g)"),
+                         {"t": task, "k": key, "a": assignee, "g": group_id})
+            have.add(key)
+            new += 1
+    return {"keys": sorted(have), "new": new}
+
+
+def assigned(*, task: str, assignee: str, engine=None) -> dict:
+    with _engine(engine).connect() as conn:
+        _timeout(conn)
+        keys = [r[0] for r in conn.execute(text("SELECT item_key FROM review_assignments WHERE task=:t AND assignee=:a ORDER BY id"), {"t": task, "a": assignee})]
+    return {"keys": keys}
+
+
 def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | None, submitter: str, group_id: str, note: str,
            expect_claim_id: int | None, choice: str | None = None, reason_code: str | None = None, seconds: int | None = None,
            engine=None) -> dict:
@@ -80,11 +118,13 @@ def submit(*, kind: str, payload: dict, object_id: str | None, other_id: str | N
             raise ReviewError(422, "reason_note", "选“其他”要在说明里写清楚")
     elif choice is not None or payload.get("verdict") != "same":
         reason_code = None
-    with _engine(engine).connect() as conn:  # 取不到依据（两边都没在任何试验里出现）的，先不让判
+    with _engine(engine).connect() as conn:  # 两边都要有看得见的出处（试验，或清单那行的来历说明）才让判；还要是分给他的
         _timeout(conn)
-        sides = [ev.side(conn, ref=x) for x in (obj, oth) if x]
-    if not ev.has_any(sides):
-        raise ReviewError(409, "no_evidence", "这一条在试验登记里取不到依据，先不能判")
+        if not ev.all_visible(ev.sides_for(conn, obj, oth)):
+            raise ReviewError(409, "no_evidence", "这一条有一边看不到出处，先不能判")
+        if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='judgment' AND item_key=:k AND assignee=:a"),
+                            {"k": judgment_key(kind, obj, oth), "a": submitter}).first():
+            raise ReviewError(409, "not_assigned", "这一条没有分给你")
     try:
         with _engine(engine).begin() as conn:
             _timeout(conn)
@@ -204,8 +244,10 @@ def pending_items(engine) -> tuple[list[dict], dict]:
         if r["kind"] in ("same_drug", "same_company") and r.get("other"):
             ia, ib = sorted((r["object"]["id"], r["other"]["id"]))
             na, nb = (r["object"], r["other"]) if r["object"]["id"] == ia else (r["other"], r["object"])
+            texts = ev.split_origin(r.get("reason"), [na["name"], nb["name"]])
             out.append({"item_key": f"pending|{r['kind']}|{ia}|{ib}", "source": "pending", "kind": r["kind"],
-                        "a": {"name": na["name"], "ref": na["id"]}, "b": {"name": nb["name"], "ref": nb["id"]}, "known_answer": None})
+                        "a": {"name": na["name"], "ref": na["id"], "origin": texts[0]}, "b": {"name": nb["name"], "ref": nb["id"], "origin": texts[1]},
+                        "known_answer": None})
     held = sum(1 for r in pend["rows"] if r["kind"] == "drug_link" and r.get("tier", 0) > FIRST_BATCH_LAST_TIER)
     links = {r["object"]["id"]: r for r in pend["rows"] if r["kind"] == "drug_link" and r.get("tier", 0) <= FIRST_BATCH_LAST_TIER}
     if links:
@@ -229,8 +271,10 @@ def pending_items(engine) -> tuple[list[dict], dict]:
                 continue
             ia, ib = sorted((oid, other))
             na, nb = (row["object"]["name"], names[other]) if ia == oid else (names[other], row["object"]["name"])
+            why = row.get("reason") or None
             out.append({"item_key": f"pending|drug_link|{ia}|{ib}", "source": "pending", "kind": "drug_link",
-                        "a": {"name": na, "ref": ia}, "b": {"name": nb, "ref": ib}, "known_answer": None})
+                        "a": {"name": na, "ref": ia, "origin": why if ia == oid else None}, "b": {"name": nb, "ref": ib, "origin": why if ib == oid else None},
+                        "known_answer": None})
     return out, {"pending_rows": len(pend["rows"]), "pending_items": len(out), "drug_link_no_pair": skipped, "drug_link_held_back": held}
 
 
@@ -244,11 +288,10 @@ def refresh_items(engine=None, known_csv: Path | None = None) -> dict:
         with_trials = set(judgments.drug_trials(conn)) | set(judgments.org_trials(conn))
         keep = []
         for it in items + known:
-            refs = [x.get("ref") for x in (it["a"], it["b"]) if x.get("ref")]
-            if refs:
-                ok = any(x in with_trials for x in refs)
+            if all(x.get("ref") for x in (it["a"], it["b"])):  # 两边都要有看得见的出处：有试验，或带着清单那行的来历说明
+                ok = all(x["ref"] in with_trials or x.get("origin") for x in (it["a"], it["b"]))
             else:
-                ok = ev.has_any(item_evidence(conn, -1 - len(keep), it["a"], it["b"], it["kind"]))
+                ok = ev.all_visible(item_evidence(conn, -1 - len(keep), it["a"], it["b"], it["kind"]))
                 _EVIDENCE.pop(-1 - len(keep), None)
             if ok:
                 keep.append(it)
@@ -294,18 +337,36 @@ def item_evidence_by_id(item_id: int, engine=None) -> dict:
 
 
 def next_item(*, labeler: str, group_id: str | None = None, engine=None) -> dict:
-    """给这个人一道还没满两人、他没标过的题；先补只差一人的。不返回已知答案、不返回别人的答案。"""
-    with _engine(engine).connect() as conn:
+    """给这个人一道题：先是已经分给他、他还没答的；没有就新分一道（还没分满两人、他没分到过、先补只差一人的、两边都有出处）。
+    同一道题最多分给两个人。不返回已知答案、不返回别人的答案。"""
+    with _engine(engine).begin() as conn:
         _timeout(conn)
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('review_assignments'))"))
+        done = conn.execute(text("SELECT count(*) FROM label_answers WHERE labeler=:l"), {"l": labeler}).scalar_one()
+
+        def out(row):
+            n = conn.execute(text("SELECT count(*) FROM review_assignments WHERE task='label' AND assignee=:l"), {"l": labeler}).scalar_one()
+            return {"item_id": row[0], "a": row[1], "b": row[2], "assigned": n, "done": done, "evidence": item_evidence(conn, row[0], row[1], row[2], row[3])}
+
+        mine = conn.execute(text(
+            "SELECT i.item_id, i.a, i.b, i.kind FROM label_items i JOIN review_assignments r ON r.task='label' AND r.item_key = CAST(i.item_id AS text) "
+            "AND r.assignee = :l WHERE NOT EXISTS (SELECT 1 FROM label_answers x WHERE x.item_id = i.item_id AND x.labeler = :l) ORDER BY r.id LIMIT 1"),
+            {"l": labeler}).first()
+        if mine:
+            return out(mine)
         rows = conn.execute(text(
-            "SELECT i.item_id, i.a, i.b, i.kind FROM label_items i WHERE i.item_id IN (" + OPEN_FOR + ") "
-            "ORDER BY (SELECT count(*) FROM label_answers x WHERE x.item_id = i.item_id) DESC, i.item_id LIMIT 40"), {"l": labeler}).all()
-        left = conn.execute(text(f"SELECT count(*) FROM ({OPEN_FOR}) t"), {"l": labeler}).scalar_one()
-        for row in rows:  # 取不到依据的题不发
-            sides = item_evidence(conn, row[0], row[1], row[2], row[3])
-            if ev.has_any(sides):
-                return {"item_id": row[0], "a": row[1], "b": row[2], "remaining": left, "evidence": sides}
-    return {"item_id": None, "a": None, "b": None, "remaining": 0}
+            "SELECT i.item_id, i.a, i.b, i.kind FROM label_items i WHERE (SELECT count(*) FROM review_assignments r WHERE r.task='label' "
+            "AND r.item_key = CAST(i.item_id AS text)) < 2 AND NOT EXISTS (SELECT 1 FROM review_assignments r WHERE r.task='label' "
+            "AND r.item_key = CAST(i.item_id AS text) AND r.assignee = :l) "
+            "ORDER BY (SELECT count(*) FROM review_assignments r WHERE r.task='label' AND r.item_key = CAST(i.item_id AS text)) DESC, i.item_id LIMIT 60"),
+            {"l": labeler}).all()
+        for row in rows:  # 两边都有看得见的出处的才发
+            if ev.all_visible(item_evidence(conn, row[0], row[1], row[2], row[3])):
+                conn.execute(text("INSERT INTO review_assignments (task, item_key, assignee, group_id) VALUES ('label', CAST(:k AS text), :l, :g)"),
+                             {"k": str(row[0]), "l": labeler, "g": group_id or ""})
+                return out(row)
+        n = conn.execute(text("SELECT count(*) FROM review_assignments WHERE task='label' AND assignee=:l"), {"l": labeler}).scalar_one()
+    return {"item_id": None, "a": None, "b": None, "assigned": n, "done": done}
 
 
 def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str, seconds: int | None = None, engine=None) -> dict:
@@ -314,6 +375,9 @@ def answer(item_id: int, *, labeler: str, group_id: str, answer: str, note: str,
             _timeout(conn)
             if not conn.execute(text("SELECT 1 FROM label_items WHERE item_id=:i FOR UPDATE"), {"i": item_id}).first():
                 raise ReviewError(404, "no_such_item", "没有这道题")
+            if not conn.execute(text("SELECT 1 FROM review_assignments WHERE task='label' AND item_key=CAST(:i AS text) AND assignee=:l"),
+                                {"i": item_id, "l": labeler}).first():
+                raise ReviewError(409, "not_assigned", "这道题没有分给你")
             if conn.execute(text("SELECT count(*) FROM label_answers WHERE item_id=:i"), {"i": item_id}).scalar_one() >= 2:
                 raise ReviewError(409, "item_full", "这道题已经有两人标过了")
             conn.execute(text("INSERT INTO label_answers (item_id, labeler, group_id, answer, note, seconds) VALUES (:i, :l, :g, :a, :n, :x)"),

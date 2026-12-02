@@ -13,6 +13,7 @@ MODELS = {"country": CountryIn, "same_drug": SameDrugIn, "same_company": SameCom
 subs = APIRouter(prefix="/api/judgments/submissions", tags=["submissions"])
 labels = APIRouter(prefix="/api/labels", tags=["labels"])
 evidence = APIRouter(prefix="/api/judgments", tags=["evidence"])
+assign = APIRouter(prefix="/api/assignments", tags=["assignments"])
 
 
 class SubmitIn(BaseModel):
@@ -103,6 +104,34 @@ def evidence_of(a: str = Query(..., min_length=3, max_length=300), b: str | None
     from core_engine import evidence as E
 
     return _run(E.for_refs, refs=[x for x in (a, b) if x])
+
+
+class Candidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(max_length=700)
+    object_id: str = Field(max_length=300)
+    other_id: str | None = Field(None, max_length=300)
+
+
+class ClaimIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task: str = Field(pattern="^(judgment|label)$")
+    assignee: str = Field(pattern=ACCOUNT)
+    group_id: str = Field(pattern=ACCOUNT)
+    want: int = Field(ge=0, le=50)
+    candidates: list[Candidate] = Field(max_length=500)
+
+
+@assign.post("/claim")
+def claim(body: ClaimIn, _: str = Depends(require_admin)):
+    """按候选的顺序给这个人分条：每条最多两个人。"""
+    return _run(S.claim, task=body.task, assignee=body.assignee, group_id=body.group_id, want=body.want,
+                candidates=[c.model_dump() for c in body.candidates])
+
+
+@assign.get("")
+def assigned(task: str = Query(pattern="^(judgment|label)$"), assignee: str = Query(pattern=ACCOUNT)):
+    return _run(S.assigned, task=task, assignee=assignee)
 
 
 @evidence.get("/reasons")

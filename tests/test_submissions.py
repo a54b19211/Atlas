@@ -16,6 +16,7 @@ from core_engine import submissions as S
 
 V066 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V066__review_submissions_labels.sql"
 V067 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V067__review_evidence_reasons.sql"
+V068 = Path(__file__).resolve().parents[1] / "migration" / "versions" / "V068__review_assignments.sql"
 A, B = "drug:dev_code:A", "drug:dev_code:B"
 ORG = "org:registry_name:alpha pharma"
 
@@ -35,6 +36,7 @@ def world(engine):  # noqa: F811
     with engine.begin() as c:
         c.exec_driver_sql(V066.read_text(encoding="utf-8"))
         c.exec_driver_sql(V067.read_text(encoding="utf-8"))
+        c.exec_driver_sql(V068.read_text(encoding="utf-8"))
         obj(c, ORG, "org", "Alpha Pharma")
         c.execute(text("INSERT INTO atlas_sponsors (name_norm, name, country, country_method, needs_review) VALUES ('alpha pharma', 'Alpha Pharma', 'CN', 'model', TRUE)"))
         for d in "AB":
@@ -44,6 +46,7 @@ def world(engine):  # noqa: F811
         trial(c, "NCT01", sponsor=ORG, drugs=[A], conds=["Asthma"], phase=["PHASE3"], quote="DrugA tablet")
         trial(c, "NCT02", sponsor=ORG, drugs=[A, B], conds=["Cough", "Cold"], phase=["PHASE2"], quote="DrugA / DrugB")
         trial(c, "NCT03", sponsor=ORG, drugs=[B], conds=["Asthma"], phase=["PHASE1"], quote="DrugB")
+        trial(c, "NCT05", sponsor=None, drugs=[], conds=[], phase=[], quote="x", sponsor_quote="Astellas pharma Inc.")
         trial(c, "NCT04", sponsor=None, drugs=[], conds=[], phase=[], quote="参苓健脾胃颗粒", sponsor_quote="Astellas Pharma Inc")
     return engine
 
@@ -59,7 +62,12 @@ def trial(c, nct, *, sponsor, drugs, conds, phase, quote, sponsor_quote=""):
     add("trial.phase", phase)
 
 
+def assign(eng, who, kind="same_drug", a=A, b=B):
+    S.claim(task="judgment", assignee=who, group_id="g1", want=1, candidates=[{"key": S.judgment_key(kind, a, b), "object_id": a, "other_id": b}], engine=eng)
+
+
 def sub_drug(eng, who="u111aaa", a=A, b=B, **kw):
+    assign(eng, who, "same_drug", a, b)
     return S.submit(kind="same_drug", payload={"drug_a": a, "drug_b": b, "verdict": "same", "note": "同一个"}, object_id=None, other_id=None,
                     submitter=who, group_id="g1", note="同一个", expect_claim_id=kw.get("expect"), engine=eng,
                     reason_code=kw.get("reason", "same_id"), seconds=kw.get("seconds"), choice=kw.get("choice"))
@@ -69,13 +77,17 @@ def test_submit_writes_no_claims_and_blocks_a_second_pending_on_same_pair(world)
     before = n_claims(world)
     out = sub_drug(world)
     assert out["status"] == "pending_teacher" and n_claims(world) == before
-    with pytest.raises(S.ReviewError) as e:
-        sub_drug(world, who="u222bbb")
-    assert e.value.status == 409
+    with pytest.raises(S.ReviewError) as e:  # 同一个人同一条只许一条待过
+        sub_drug(world)
+    assert e.value.status == 409 and e.value.code == "pending_exists"
     with pytest.raises(S.ReviewError) as e:  # 成对不分先后
-        sub_drug(world, who="u222bbb", a=B, b=A)
+        sub_drug(world, a=B, b=A)
     assert e.value.status == 409
-    assert S.list_submissions(group_id="g1", submitter=None, status="pending_teacher", engine=world)["count"] == 1
+    sub_drug(world, who="u222bbb", a=B, b=A)  # 分给了第二个人，他也能交；老师各看各的
+    assert S.list_submissions(group_id="g1", submitter=None, status="pending_teacher", engine=world)["count"] == 2
+    with pytest.raises(S.ReviewError) as e:  # 第三个人分不到：同一条最多两个人
+        sub_drug(world, who="u333ccc")
+    assert e.value.code == "not_assigned" and S.assigned(task="judgment", assignee="u333ccc", engine=world)["keys"] == []
 
 
 def test_approve_writes_judgment_with_both_people_and_applies_in_one_go(world):
@@ -116,6 +128,7 @@ def test_approve_with_stale_expect_claim_id_is_409_and_stays_pending(world):
 
 
 def test_country_submission_and_reject_writes_nothing(world):
+    assign(world, "u111aaa", "country", ORG, None)
     sid = S.submit(kind="country", payload={"org_id": ORG, "country": "CN", "note": "n"}, object_id=ORG, other_id=None, submitter="u111aaa",
                    group_id="g1", note="n", expect_claim_id=None, engine=world)["id"]
     before = n_claims(world)
@@ -125,6 +138,8 @@ def test_country_submission_and_reject_writes_nothing(world):
     assert row["reject_reason"] == "证据不足" and row["decided_by"] == "u9teach"
     with pytest.raises(S.ReviewError):
         S.approve(sid, decided_by="u9teach", engine=world)
+    with world.begin() as c:
+        c.execute(text("DELETE FROM judgment_submissions WHERE id = :i"), {"i": sid})
     S.approve(S.submit(kind="country", payload={"org_id": ORG, "country": "CN", "note": "n"}, object_id=None, other_id=None, submitter="u111aaa",
                        group_id="g1", note="n", expect_claim_id=None, engine=world)["id"], decided_by="u9teach", engine=world)
     assert n_claims(world, "org.country") == 1
@@ -166,7 +181,8 @@ def test_refresh_is_idempotent_and_labeling_flow(world, tmp_path):
     assert r1["added"] == 2 and r1["known_pairs"] == 2 and r1["pending_items"] == 1 and r1["no_evidence"] == 1 and r2["added"] == 0 and r2["total"] == 2
     # u1 拿到题：不带已知答案
     first = S.next_item(labeler="u1aaaa", group_id="g1", engine=world)
-    assert set(first) == {"item_id", "a", "b", "remaining", "evidence"} and first["remaining"] == 2
+    assert set(first) == {"item_id", "a", "b", "assigned", "done", "evidence"} and first["assigned"] == 1 and first["done"] == 0
+    assert S.next_item(labeler="u1aaaa", group_id="g1", engine=world)["item_id"] == first["item_id"]  # 没答之前还是这一道
     assert all(side["trials_n"] >= 0 and len(side["trials"]) <= 3 for side in first["evidence"])
     assert "known_answer" not in json.dumps(first)
     S.answer(first["item_id"], labeler="u1aaaa", group_id="g1", answer="same", note="", engine=world)
@@ -177,9 +193,10 @@ def test_refresh_is_idempotent_and_labeling_flow(world, tmp_path):
     # u2 先补只差一人的那道
     assert S.next_item(labeler="u2bbbb", group_id="g1", engine=world)["item_id"] == first["item_id"]
     S.answer(first["item_id"], labeler="u2bbbb", group_id="g1", answer="different", note="像不同的", engine=world)
-    with pytest.raises(S.ReviewError) as e:  # 满两人
+    with pytest.raises(S.ReviewError) as e:  # 分满两人，第三个人没分到
         S.answer(first["item_id"], labeler="u3cccc", group_id="g2", answer="same", note="", engine=world)
-    assert e.value.code == "item_full"
+    assert e.value.code == "not_assigned"
+    assert S.next_item(labeler="u3cccc", group_id="g2", engine=world)["item_id"] != first["item_id"]
     d = S.disputes(group_id="g1", engine=world)
     assert d["count"] == 1 and d["rows"][0]["agree"] is False and S.disputes(group_id="g2", engine=world)["count"] == 0
     with pytest.raises(S.ReviewError) as e:  # 没有分歧的不用定
@@ -212,6 +229,9 @@ def test_http_flow_and_auth(world, monkeypatch, tmp_path):
     monkeypatch.setattr(S, "KNOWN_CSV", known_csv(tmp_path))
     monkeypatch.setattr(APP, "ATLAS_ADMIN_TOKEN", "t", raising=False)
     cl, h = TestClient(app), {"Authorization": "Bearer t"}
+    assert cl.post("/api/assignments/claim", json={"task": "judgment", "assignee": "u111aaa", "group_id": "g1", "want": 1,
+                   "candidates": [{"key": S.judgment_key("same_drug", A, B), "object_id": A, "other_id": B}]}, headers=h).json()["new"] == 1
+    assert cl.get("/api/assignments?task=judgment&assignee=u111aaa").json()["keys"] == [S.judgment_key("same_drug", A, B)]
     body = {"kind": "same_drug", "payload": {"drug_a": A, "drug_b": B, "verdict": "same"}, "submitter": "u111aaa", "group_id": "g1", "note": "同一个", "reason_code": "same_id", "seconds": 17}
     assert cl.post("/api/judgments/submissions", json=body).status_code in (401, 503)  # 没口令
     assert cl.post("/api/judgments/submissions/1/approve", json={"decided_by": "u9teach"}).status_code in (401, 503)
@@ -232,6 +252,7 @@ def test_http_flow_and_auth(world, monkeypatch, tmp_path):
     assert cl.post("/api/labels/items/refresh", headers=h).json()["known_pairs"] == 2
     nx = cl.get("/api/labels/next?labeler=u1aaaa&group_id=g1").json()
     assert nx["item_id"] and "known_answer" not in nx
+    assert cl.get("/api/labels/next?labeler=u2bbbb&group_id=g1").json()["item_id"] == nx["item_id"]  # 只差一人的先补，分给第二个人
     ans = {"labeler": "u1aaaa", "group_id": "g1", "answer": "same", "note": ""}
     assert cl.post(f"/api/labels/{nx['item_id']}", json=ans).status_code in (401, 503)
     assert cl.post(f"/api/labels/{nx['item_id']}", json=ans, headers=h).status_code == 200
@@ -248,22 +269,39 @@ def test_http_flow_and_auth(world, monkeypatch, tmp_path):
 def test_evidence_lists_total_and_top_three_with_the_registry_words(world):
     from core_engine import evidence as E
 
-    got = E.for_refs([A, B, ORG], engine=world)["evidence"]
-    a, b, org = got
+    a, b = E.for_refs([A, B], engine=world)["evidence"]
+    org = E.for_refs([ORG], engine=world)["evidence"][0]
+    assert a["origin"] == "写法差一个字" and b["origin"] == "写法差一个字"  # 清单那行的来历说明放进两边
     assert a["trials_n"] == 2 and [t["nct"] for t in a["trials"]] == ["NCT02", "NCT01"]
     t = a["trials"][0]
     assert t["sponsor"] == "Alpha Pharma" and t["conditions"] == ["Cough", "Cold"] and t["phase"] == ["PHASE2"] and t["quote"] == "DrugA / DrugB"
     assert b["trials_n"] == 2 and org["trials_n"] == 3 and len(org["trials"]) == 3  # 前三个，总数另给
 
 
-def test_a_submission_without_any_trial_evidence_is_refused(world):
+def test_both_sides_need_a_visible_origin_trials_or_the_listing_note(world):
+    from core_engine import evidence as E
+
+    C, D = "drug:dev_code:C", "drug:dev_code:D"
     with world.begin() as c:
-        obj(c, "drug:dev_code:C", "drug", "DrugC")
-        obj(c, "drug:dev_code:D", "drug", "DrugD")
-    with pytest.raises(S.ReviewError) as e:
-        sub_drug(world, a="drug:dev_code:C", b="drug:dev_code:D")
+        obj(c, C, "drug", "DrugC")
+        obj(c, D, "drug", "DrugD")
+    with pytest.raises(S.ReviewError) as e:  # 两边都没有
+        sub_drug(world, a=C, b=D)
     assert e.value.code == "no_evidence" and e.value.status == 409
-    sub_drug(world, a=B, b="drug:dev_code:C")  # 只要有一边取得到依据就能判
+    with pytest.raises(S.ReviewError) as e:  # 一边有试验、一边什么都没有
+        sub_drug(world, a=B, b=C)
+    assert e.value.code == "no_evidence"
+    with world.begin() as c:  # 来历说明只写了 DrugC 一边：说明放到 C 那边，D 仍然什么都没有
+        c.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method) VALUES (:s, 'drug.possibly_same', CAST(:v AS jsonb), 'registry')"),
+                  {"s": C, "v": json.dumps({"object_id": D, "status": "待人核", "evidence": "受理表两条都写 DrugC"})})
+    c_, d_ = E.for_refs([C, D], engine=world)["evidence"]
+    assert c_["origin"] and not d_["origin"] and not E.all_visible([c_, d_])
+    with pytest.raises(S.ReviewError):
+        sub_drug(world, a=C, b=D)
+    assert E.split_origin("名单写 MIL62，受理表写 MIL162", ["MIL62", "MIL162"]) == ["名单写 MIL62，受理表写 MIL162"] * 2
+    assert E.split_origin("只写了 X", ["X", "Y"]) == ["只写了 X", None]
+    assert E.split_origin("没有名字", ["X", "Y"]) == ["没有名字", "没有名字"]
+    sub_drug(world)  # 两边有试验 + 说明的这一对能交
 
 
 def test_same_needs_one_of_the_configured_reasons_and_other_needs_a_real_note(world):
@@ -277,14 +315,15 @@ def test_same_needs_one_of_the_configured_reasons_and_other_needs_a_real_note(wo
         S.submit(kind="same_drug", payload={"drug_a": A, "drug_b": B, "verdict": "same", "note": "嗯"}, object_id=None, other_id=None,
                  submitter="u111aaa", group_id="g1", note="嗯", expect_claim_id=None, reason_code="other", engine=world)
     assert e.value.code == "reason_note"
-    out = sub_drug(world, reason="spelling", seconds=42)
+    out = sub_drug(world, reason="case_space_hyphen", seconds=42)
     row = S.list_submissions(group_id=None, submitter=None, status=None, engine=world)["rows"][0]
-    assert row["id"] == out["id"] and row["reason_code"] == "spelling" and row["seconds"] == 42
+    assert row["id"] == out["id"] and row["reason_code"] == "case_space_hyphen" and row["seconds"] == 42
     assert {r["code"] for r in S.reasons()["same_reasons"]} >= {"same_id", "other"}
 
 
 def test_unsure_and_not_a_drug_are_recorded_and_approving_writes_no_claim(world):
     before = n_claims(world)
+    assign(world, "u111aaa")
     sid = S.submit(kind="same_drug", payload={"drug_a": A, "drug_b": B, "verdict": None, "note": "看不出"}, object_id=None, other_id=None,
                    submitter="u111aaa", group_id="g1", note="看不出", expect_claim_id=None, choice="unsure", engine=world)["id"]
     out = S.approve(sid, decided_by="u9teach", engine=world)
@@ -312,6 +351,7 @@ def test_trail_and_object_state_carry_who_submitted_who_decided_and_when(world):
 def test_labels_take_four_answers_and_seconds_and_the_item_view_shows_them(world, tmp_path):
     S.refresh_items(engine=world, known_csv=known_csv(tmp_path))
     it = S.next_item(labeler="u1aaaa", group_id="g1", engine=world)["item_id"]
+    assert S.next_item(labeler="u2bbbb", group_id="g1", engine=world)["item_id"] == it
     S.answer(it, labeler="u1aaaa", group_id="g1", answer="not_drug", note="", seconds=9, engine=world)
     S.answer(it, labeler="u2bbbb", group_id="g1", answer="same", note="", seconds=21, engine=world)
     row = S.disputes(group_id="g1", engine=world)["rows"][0]
@@ -325,3 +365,12 @@ def test_first_batch_for_students_stops_at_tier_three(world, monkeypatch):
     monkeypatch.setattr(S.judgments, "pending", lambda engine=None: {"rows": rows})
     items, st = S.pending_items(world)
     assert items == [] and st["drug_link_held_back"] == 2 and st["drug_link_no_pair"] == 3  # 候选没名字的 3 个另算；第 5 档 2 个压住
+
+
+def test_an_item_goes_to_two_people_at_most_whatever_the_order(world, tmp_path):
+    S.refresh_items(engine=world, known_csv=known_csv(tmp_path))
+    firsts = [S.next_item(labeler=f"u{i}aaaa{i}", group_id="g1", engine=world)["item_id"] for i in range(1, 5)]
+    assert len(set(firsts)) == 2 and sorted(firsts.count(x) for x in set(firsts)) == [2, 2]  # 两道题、每道两个人
+    assert S.next_item(labeler="u5aaaa5", group_id="g1", engine=world)["item_id"] is None  # 没有可分的了
+    with world.connect() as c:
+        assert c.execute(text("SELECT max(n) FROM (SELECT count(*) n FROM review_assignments GROUP BY task, item_key) t")).scalar_one() == 2

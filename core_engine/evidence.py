@@ -68,23 +68,63 @@ def _detail(conn, ncts: list[str]) -> list[dict]:
     return out
 
 
-def side(conn, *, ref: str | None = None, name: str | None = None, etype: str | None = None) -> dict:
-    """一个写法的依据：{ref, name, trials_n, trials:[前三个]}。取不到试验时 trials_n 是 0。"""
+def side(conn, *, ref: str | None = None, name: str | None = None, etype: str | None = None, origin: str | None = None) -> dict:
+    """一个写法的依据：{ref, name, trials_n, trials:[前三个], origin}。取不到试验时 trials_n 是 0；origin 是清单那行的来历说明。"""
     if ref and not name:
         name = conn.execute(text("SELECT name FROM atlas_objects WHERE object_id = :o"), {"o": ref}).scalar()
     ncts = _ncts(conn, ref, name, etype)
-    return {"ref": ref, "name": name, "trials_n": len(ncts), "trials": _detail(conn, ncts[:TOP])}
+    return {"ref": ref, "name": name, "trials_n": len(ncts), "trials": _detail(conn, ncts[:TOP]), "origin": origin or None}
+
+
+def split_origin(text_: str | None, names: list[str | None]) -> list[str | None]:
+    """一句来历说明放到对应的那一边：名字出现在句子里的那边拿到；一边都对不上就两边都放。"""
+    if not text_:
+        return [None] * len(names)
+    low = text_.casefold()
+    hit = [bool(n) and n.casefold() in low for n in names]
+    return [text_ if h else None for h in hit] if any(hit) else [text_] * len(names)
+
+
+def pair_origin(conn, a: str, b: str) -> str | None:
+    """两个药对象同一对的待核说明（drug.possibly_same 最新一条）。"""
+    return conn.execute(text(
+        "SELECT value->>'evidence' FROM atlas_claims WHERE predicate = 'drug.possibly_same' AND ((subject_id = :a AND value->>'object_id' = :b) "
+        "OR (subject_id = :b AND value->>'object_id' = :a)) ORDER BY claim_id DESC LIMIT 1"), {"a": a, "b": b}).scalar()
+
+
+def identity_reason(conn, ref: str) -> str | None:
+    return conn.execute(text(
+        "SELECT value->>'reason' FROM atlas_claims WHERE predicate = 'drug.identity' AND subject_id = :s ORDER BY claim_id DESC LIMIT 1"),
+        {"s": ref}).scalar()
+
+
+def sides_for(conn, a: str, b: str | None = None) -> list[dict]:
+    """一个或一对对象的依据：试验，加清单那行的来历说明（对应放到各自那一边）。"""
+    out = [side(conn, ref=a)] + ([side(conn, ref=b)] if b else [])
+    refs = [a] + ([b] if b else [])
+    if b and a.startswith("drug:") and b.startswith("drug:"):
+        for sd, o in zip(out, split_origin(pair_origin(conn, a, b), [x["name"] for x in out]), strict=True):
+            sd["origin"] = o
+    for sd, ref in zip(out, refs, strict=True):
+        if not sd["origin"] and ref.startswith("drug:"):
+            sd["origin"] = identity_reason(conn, ref) or None
+    return out
+
+
+def visible(sd: dict) -> bool:
+    return sd["trials_n"] > 0 or bool(sd.get("origin"))
+
+
+def all_visible(sides: list[dict]) -> bool:
+    """两边都要有看得见的出处才发。"""
+    return bool(sides) and all(visible(x) for x in sides)
 
 
 def for_refs(refs: list[str], engine=None) -> dict:
     with _engine(engine).connect() as conn:
         conn.execute(text(f"SET LOCAL statement_timeout = '{SQL_TIMEOUT}'"))
-        return {"evidence": [side(conn, ref=r) for r in refs[:4]]}
+        return {"evidence": sides_for(conn, refs[0], refs[1] if len(refs) > 1 else None)}
 
 
 def for_item_side(conn, s: dict, etype: str | None = None) -> dict:
-    return side(conn, ref=s.get("ref"), name=s.get("name"), etype=s.get("kind") or etype)
-
-
-def has_any(sides: list[dict]) -> bool:
-    return any(s["trials_n"] > 0 for s in sides)
+    return side(conn, ref=s.get("ref"), name=s.get("name"), etype=s.get("kind") or etype, origin=s.get("origin"))
