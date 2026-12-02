@@ -173,9 +173,20 @@ def label_of(predicate: str) -> tuple[str, str]:
     return PREDICATES.get(predicate, OTHER)
 
 
+ANNOUNCEMENT_SOURCES = {"hkex": "港交所", "cninfo": "巨潮资讯", "sse": "上交所", "szse": "深交所", "bse": "北交所"}
+
+
+def announcement_source(value) -> str | None:
+    """说法的依据是上市公司公告（港交所、巨潮等披露的 PDF）时，返回来源名；不是返回 None。"""
+    doc = ((value.get("evidence_ref") or {}).get("doc") or {}) if isinstance(value, dict) and isinstance(value.get("evidence_ref"), dict) else {}
+    return ANNOUNCEMENT_SOURCES.get(str(doc.get("source") or "").lower())
+
+
 def method_label(method: str, value=None, predicate: str | None = None) -> str:
     if isinstance(value, dict) and value.get("m61_batch"):
         return m61_state()  # 中文药名（M61）：AI 抽检过，不是人核
+    if method == "registry" and announcement_source(value):
+        return "公司公告"  # 港股、A 股公告 PDF 里写的，不是官方登记
     if method == "registry" and isinstance(value, dict) and value.get("via"):
         return "程序按规则认的"
     if method == "registry" and predicate in PROGRAM_PREDICATES:
@@ -692,6 +703,7 @@ def _block(conn, ref, where, params, by_name, own: bool, group, cursor, limit, s
         i["source_missing"] = bool(i["version_id"]) and s is None
         provenance.stamp(i)
         i["position"] = i["label"]  # 哪个位置：原件里的哪一栏
+    mark_gate(items)
     out_items = [{k: v for k, v in i.items() if k not in ("predicate", "value", "group", "quote")} for i in items]
     return {"count": sum(counts.values()), "groups": groups, "group": chosen, "items": out_items,
             "version_unknown": provenance.unknown_count(out_items),
@@ -817,6 +829,16 @@ def org_roles(conn, ref: str, sources) -> dict:
     return {"groups": groups, "note": "按角色数：一个批准文号算一个产品，一个受理号算一个；撤销了的不算；同一家的子公司、别名不合并（公司没认准前不合）"}
 
 
+def mark_gate(items: list[dict], ask=None) -> list[dict]:
+    """对象页的说法也按出处版本问 PDF 解析质量门（和 objects._claims 同一个 mark_parse_gate）：没过门的标“解析未过门”。"""
+    from core_engine import objects
+
+    try:
+        return objects.mark_parse_gate(items, ask=ask)
+    except Exception:  # noqa: BLE001 -- 门读不到不挡页面
+        return items
+
+
 def page_provenance(out: dict) -> dict:
     """这一页上带出处的行（名下、说到它的、并排、时间线）一共几行、几行"版本未知"。"""
     rows = [i for b in ("own", "about") for i in ((out.get("claims") or {}).get(b) or {}).get("items", [])]
@@ -864,7 +886,12 @@ def _header(conn, obj, by_name) -> dict:
     last = {r["predicate"]: r for r in rows_h}
     rows_h = [r for r in rows_h if r["predicate"] not in latest_only or r is last.get(r["predicate"])]  # 只留当前状态，不列流水
     cn_names = []
+    ident_now = last.get("drug.identity")
+    strong = bool(ident_now) and isinstance(ident_now["value"], dict) and ident_now["value"].get("status") == "matched" and (
+        ident_now["method"] == "reviewed" or (ident_now["value"].get("anchor") or {}).get("type") in ("skeleton", "ncit", "chembl", "drugbank"))
     for r in rows_h:
+        if strong and r["predicate"] == "drug.name_check" and r["method"] != "reviewed":
+            continue  # 产品 12-03：凭公开药物库编号或人核认上的药，不被程序或模型的“不是药名”挡（和建图药门终版一致；数据不改）
         v = r["value"]
         if r["predicate"] == "drug.identity":
             f = identity_flag(v, r["method"])
@@ -900,7 +927,7 @@ def _header(conn, obj, by_name) -> dict:
     return {"aliases": aliases, "ids": ids, "flags": flags, "merged": []}
 
 
-TIMELINE_KIND = {"app": "受理", "reg": "进监管名单", "trial": "试验登记", "org": "公司", "drug": "药"}
+TIMELINE_KIND = {"app": "受理", "reg": "进监管名单", "trial": "试验登记有更新", "org": "公司", "drug": "药"}  # 试验那一行的日期是登记更新日，不是首次登记
 
 
 def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
@@ -923,10 +950,13 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
     names = dict(conn.execute(text("SELECT object_id, name FROM atlas_objects WHERE object_id = ANY(:i)"), {"i": subj}).all()) if subj else {}
     lists = dict(conn.execute(text("SELECT subject_id, value #>> '{}' FROM atlas_claims WHERE predicate = 'reg.list' AND subject_id = ANY(:i)"), {"i": subj}).all()) if subj else {}
     src = sources([r["version_id"] for _, r in picked if r["version_id"]])
+    trials = [s for s in subj if s.startswith("trial:")]
+    firsts = dict(conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value #>> '{}' FROM atlas_claims WHERE predicate = 'trial.first_posted' "
+                                    "AND subject_id = ANY(:i) ORDER BY subject_id, claim_id DESC"), {"i": trials}).all()) if trials else {}
     out = []
     for day, r in picked:
         head = r["predicate"].split(".")[0]
-        what = TIMELINE_KIND.get(head, "记录")
+        what = "首次登记" if r["predicate"] == "trial.first_posted" else TIMELINE_KIND.get(head, "记录")
         if head == "reg" and lists.get(r["subject_id"]):
             what = "进" + LIST_LABEL.get(lists[r["subject_id"]], "监管名单")
         who = names.get(r["subject_id"]) or ""
@@ -934,6 +964,8 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
         out.append(provenance.stamp({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else (what if r["predicate"] == "app.accept_date" else f"{what}：{label_of(r['predicate'])[0]}"),
                     "claim_id": r["claim_id"], "source": s, "ref": r["subject_id"] if r["subject_id"] != ref else None,
                     "position": label_of(r["predicate"])[0]}, r["version_id"]))
+        if head == "trial" and r["predicate"] != "trial.first_posted" and firsts.get(r["subject_id"]):
+            out[-1]["sub"] = f"首次登记 {str(firsts[r['subject_id']])[:10]}"  # 另起一行
     return out
 
 

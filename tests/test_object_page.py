@@ -147,3 +147,16 @@ def test_trial_extra_fields_in_chinese_without_codes():
     got = op.render("trial.condition_ancestors", [{"mesh": "D003920", "term": "Diabetes Mellitus"}, {"mesh": "D008659", "term": "Metabolic Diseases"}])
     assert got == "Diabetes Mellitus、Metabolic Diseases" and "D00" not in got
     assert op.label_of("trial.sponsor_class") == ("申办方类型", "试验")
+
+
+
+def test_company_announcement_claims_say_so():
+    v = {"code": "000756", "exchange": "SZSE", "evidence_ref": {"doc": {"source": "hkex", "url": "https://x.pdf"}}}
+    assert op.method_label("registry", v, "org.listing") == "公司公告"
+    assert op.method_label("registry", {"uscc": "9137"}, "org.uscc") == "官方登记"
+
+
+def test_object_page_claims_carry_the_pdf_gate():
+    items = [{"version_id": "a" * 64, "label": "上市代码"}, {"version_id": None, "label": "x"}]
+    out = op.mark_gate(items, ask=lambda ids: {"a" * 64: {"status": "暂缓", "reason": "正文没过门", "doc_kind": "港股公告"}})
+    assert out[0]["parse_gate"]["status"] == "暂缓" and "解析未过门" in out[0]["parse_gate_note"] and "parse_gate" not in out[1]
