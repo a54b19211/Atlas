@@ -89,8 +89,11 @@ def seed_objects(eng, identity: bool = False, targets: bool = False):
         claim("trial:nct:NCT2", "trial.test_drugs", {"drugs": [{"object_id": "drug:dev_code:SHRA1811", "name": "SHR-A1811"}], "arm_unknown": False})
         claim("trial:nct:NCT2", "trial.condition_ancestors", [{"id": "D009369", "term": "Neoplasms"}])
         claim("org:registry_name:hengrui", "org.country", {"country": "CN"}, "model", None)
-        if identity:
-            claim("drug:name:camrelizumab", "drug.identity", {"anchor": {"type": "skeleton", "node_ids": ["CHEMBL1", "DRUGBANK:DB1"]}}, "registry", None)
+        if identity:  # 药门只认 status=matched 的认药；SHR-A1811 认到的骨架节点不在这一版，它自己是一个骨架外药点
+            claim("drug:name:camrelizumab", "drug.identity", {"status": "matched", "anchor": {"type": "skeleton", "node_ids": ["CHEMBL1", "DRUGBANK:DB1"]}},
+                  "registry", None)
+            claim("drug:dev_code:SHRA1811", "drug.identity", {"status": "matched", "anchor": {"type": "skeleton", "node_ids": ["CHEMBL_NOT_IN_THIS_VERSION"]}},
+                  "registry", None)
         if targets:
             tgt = {"targets": [{"gene_node": "ENSG1", "symbol": "PDCD1", "action": "INHIBITOR", "source": {"kind": "nci", "name": "NCIt"}}]}
             claim("drug:dev_code:SHRA1811", "drug.target.nci", tgt, "registry", None)
@@ -133,6 +136,7 @@ def test_provenance_gate_and_structure_lines(engine, tmp_path):
     exp = run_export(engine, vid, tmp_path)
     out = exp["out"]
     assert out.skipped["TESTS"]["endpoint_missing"] == 1  # Ghost 没有药对象，线不建
+    assert out.by_rule[graph_build.GATE_NOT_LINKED] == 2 and out.rels["TESTS"] == 0  # 没有认药说法的两个药对象过不了药门，试验线也不画
     for name in ("rel_TESTS.csv", "rel_STUDIES.csv", "rel_SPONSORED_BY.csv", "rel_TARGETS.csv", "rel_INDICATED_FOR.csv", "rel_SAME_AS.csv"):
         for r in rows(tmp_path, name):
             assert r["line_kind"] == "fact" and r["source_kind"] and r["ref"], name  # 事实线：来路和出处都不空
@@ -211,8 +215,10 @@ def test_small_pure_functions():
     order = RULES["phase_order"]
     assert graph_build.max_phase(["PHASE2", "PHASE3"], order) == "PHASE3" and graph_build.max_phase([], order) == ""
     assert graph_build.max_phase(["NA", "PHASE1"], order) == "PHASE1"
-    identity = {"o1": {"value": {"anchor": {"type": "object", "object_id": "o2"}}}, "o2": {"value": {"anchor": {"type": "skeleton", "node_ids": ["X", "CHEMBL9"]}}},
-                "o3": {"value": {"anchor": {"type": "new"}}}, "o4": {"value": {"anchor": {"type": "object", "object_id": "o4"}}}}
+    m = "matched"
+    identity = {"o1": {"value": {"status": m, "anchor": {"type": "object", "object_id": "o2"}}},
+                "o2": {"value": {"status": m, "anchor": {"type": "skeleton", "node_ids": ["X", "CHEMBL9"]}}},
+                "o3": {"value": {"status": "new", "anchor": {"type": "new"}}}, "o4": {"value": {"status": m, "anchor": {"type": "object", "object_id": "o4"}}}}
     skel = {"CHEMBL9"}
     assert graph_build.resolve_identity("o1", identity, skel) == "CHEMBL9"  # 跟过去，取骨架里存在的那个节点
     assert graph_build.resolve_identity("o3", identity, skel) == "o3" and graph_build.resolve_identity("o4", identity, skel) == "o4"

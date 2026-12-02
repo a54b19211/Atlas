@@ -11,6 +11,7 @@
 
 每个命令最后一行打印一行 JSON。规则在 ontology/graph.json（人写，有版本）。
 线分两种：事实线（来路、出处、日期三样，缺来路或出处的不建）和结构线（同名对、疑似同一个：不算五种来路，出处写清单的名字）。
+药门（产品 12-02）：药对象只有"最新一条认药生效、且最新一条名字过筛不是'不是药名'"的才进图，候选、新药一个不进（见 drug_gate）。
 """
 import csv
 import itertools
@@ -95,12 +96,16 @@ def is_fc_effector(source_dbs, symbol: str, rules: dict) -> bool:
     return bool(source_dbs) and set(source_dbs) <= set(nt["fc_effector_only_source"]) and any(re.search(p, symbol or "") for p in nt["fc_effector_symbol_patterns"])
 
 
-def resolve_identity(oid: str, identity: dict, skel_drugs: set, depth: int = 0) -> str:
+def resolve_identity(oid: str, identity: dict, skel_drugs: set, depth: int = 0, not_drug: frozenset | set = frozenset()) -> str | None:
     """药对象 → 图里的药点的 key。M52 的 drug.identity 说法：anchor 是骨架药的指向骨架节点（同名对两个节点时取第一个），
-    指向另一个对象的跟过去（最多五跳），其余（new、human、没有说法、骨架节点不存在）就是它自己。"""
-    claim = identity.get(oid)
-    anchor = ((claim or {}).get("value") or {}).get("anchor") or {}
-    kind = anchor.get("type")
+    指向另一个对象的跟过去（最多五跳），其余（new、human、没有说法、骨架节点不存在）就是它自己。
+    只认 status=matched 的说法：候选（human）就算带了骨架锚点也不算连上（预检问题乙）。
+    一路上碰到不是药名的对象（not_drug 里的）返回 None：不进图。"""
+    if oid in not_drug:
+        return None
+    value = (identity.get(oid) or {}).get("value") or {}
+    anchor = value.get("anchor") or {}
+    kind = anchor.get("type") if value.get("status") == "matched" else None
     if kind == "skeleton":
         for nid in anchor.get("node_ids") or []:
             if nid in skel_drugs:
@@ -108,8 +113,53 @@ def resolve_identity(oid: str, identity: dict, skel_drugs: set, depth: int = 0) 
     elif kind == "object" and depth < 5:
         target = anchor.get("object_id")
         if target and target != oid:
-            return resolve_identity(target, identity, skel_drugs, depth + 1)
+            return resolve_identity(target, identity, skel_drugs, depth + 1, not_drug)
     return oid
+
+
+# 第一次建图的药门（产品 12-02："不是药名的不进图，候选也不进"）
+NAME_CHECK_PREDICATE = "drug.name_check"
+GATE_NOT_DRUG = "药不进图：不是药名"
+GATE_NOT_DRUG_MODEL = "药不进图：不是药名（只有模型判，没人核）"
+GATE_MERGED_NOT_DRUG = "药不进图：并到的对象不是药名"
+GATE_NOT_LINKED = "药不进图：认药没生效（新药、候选或没有认药说法）"
+
+
+def is_not_drug_name(claim) -> bool:
+    """最新一条 drug.name_check 判"不是药名"。照 atlas 现有生效口径（inventory._drugs_excluded：最新一条，不管谁判的），
+    模型、名字门、短词表、人判的都算；只有模型判、没人核的也不进图（宁缺）。"""
+    return ((claim or {}).get("value") or {}).get("verdict") == "not_drug_name"
+
+
+def identity_effective(claim) -> bool:
+    """认药生效：最新一条 drug.identity 是 matched，锚点是骨架药或另一个药对象（自动连、按规则并、人核都是这样）。"""
+    value = (claim or {}).get("value") or {}
+    return value.get("status") == "matched" and (value.get("anchor") or {}).get("type") in ("skeleton", "object")
+
+
+def drug_gate(oid: str, identity: dict, name_check: dict, not_drug: set, skel_drugs: set) -> tuple[str | None, str]:
+    """一个药对象进不进图：返回 (图里的药点 key, "")，或 (None, 不进的原因)。
+    进图要两样：最新一条认药生效；本身和一路并到的对象都不是"不是药名"。"""
+    if oid in not_drug:
+        return None, GATE_NOT_DRUG_MODEL if (name_check.get(oid) or {}).get("method") == "model" else GATE_NOT_DRUG
+    if not identity_effective(identity.get(oid)):
+        return None, GATE_NOT_LINKED
+    key = resolve_identity(oid, identity, skel_drugs, not_drug=not_drug)
+    return (key, "") if key else (None, GATE_MERGED_NOT_DRUG)
+
+
+def tests_ends(drug_ids, drug_key: dict, gate_out: dict) -> tuple[list[str], Counter]:
+    """一个试验的测试药对象 → TESTS 线的终点（去重：两个药对象并到同一个骨架药只画一条）和按规则不画的计数。
+    没有这个药对象的照原样交给出处门（记 endpoint_missing）。"""
+    ends, why = set(), Counter()
+    for d in drug_ids:
+        if d in drug_key:
+            ends.add(drug_key[d])
+        elif d in gate_out:
+            why["TESTS 不画：" + gate_out[d].removeprefix("药不进图：")] += 1
+        else:
+            ends.add(d)
+    return sorted(ends), why
 
 
 # ── CSV 写手 ──────────────────────────────────────────────────────────
@@ -267,17 +317,29 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
     skel_drugs = {r[0] for r in conn.execute(text("SELECT node_id FROM atlas_skel_nodes WHERE version_id=:v AND kind='drug'"), {"v": version_id})}
     objs = {r["object_id"]: r for r in stream(conn, "SELECT object_id, kind, id_scheme, id_value, name FROM atlas_objects "
                                                       "WHERE kind <> 'trial' ORDER BY object_id COLLATE \"C\"")}
-    preds = ["org.country", rules["drug_identity_predicate"], *rules["drug_target_predicates"]]
-    identity, country, targets = {}, {}, defaultdict(list)
+    preds = ["org.country", rules["drug_identity_predicate"], NAME_CHECK_PREDICATE, *rules["drug_target_predicates"]]
+    identity, country, targets, name_check = {}, {}, defaultdict(list), {}
     for r in stream(conn, "SELECT DISTINCT ON (subject_id, predicate) claim_id, subject_id, predicate, value, method, source_date, event_date "
                           "FROM atlas_claims WHERE predicate = ANY(:p) ORDER BY subject_id, predicate, claim_id DESC", {"p": preds}):
         if r["predicate"] == "org.country":
             country[r["subject_id"]] = r
         elif r["predicate"] == rules["drug_identity_predicate"]:
             identity[r["subject_id"]] = r
+        elif r["predicate"] == NAME_CHECK_PREDICATE:
+            name_check[r["subject_id"]] = r
         else:
             targets[r["subject_id"]].append(r)
-    drug_key = {oid: resolve_identity(oid, identity, skel_drugs) for oid, o in objs.items() if o["kind"] == "drug"}
+    not_drug = {s for s, r in name_check.items() if is_not_drug_name(r)}
+    drug_key, gate_out = {}, {}  # 进图的药对象 → 药点 key；不进图的 → 原因
+    for oid, o in objs.items():
+        if o["kind"] == "drug":
+            key, why = drug_gate(oid, identity, name_check, not_drug, skel_drugs)
+            if key:
+                drug_key[oid] = key
+            else:
+                gate_out[oid] = why
+    out.by_rule.update(Counter(gate_out.values()))
+    outside_keys = {k for k in drug_key.values() if k not in skel_drugs}  # 骨架外的药点：骨架节点不在这一版的、按规则并到的那个对象
     absorbed = defaultdict(list)  # 骨架药 → 并进它的药对象
     for oid, k in drug_key.items():
         if k != oid:
@@ -370,7 +432,7 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
                 f"{r['chembl_node_id']}|{r['drugbank_node_id']}", sdate, line_kind="structure", start_label="Drug", end_label="Drug",
                 basis="name_match")
 
-    # 四、对象册的点：机构、适应症、骨架外的药、注册申请（M52 认到骨架药的药对象不另建点）
+    # 四、对象册的点：机构、适应症、骨架外的药、注册申请（M52 认到骨架药的药对象不另建点；过不了药门的不建点）
     for oid, o in sorted(objs.items()):
         kind = o["kind"]
         if kind == "org":
@@ -379,7 +441,7 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
                      country_method=_s((c or {}).get("method")))
         elif kind == "condition":
             out.node("node_condition.csv", "Condition", oid, name=_s(o["name"]), id_scheme=o["id_scheme"], id_value=_s(o["id_value"]))
-        elif kind == "drug" and drug_key[oid] == oid:
+        elif kind == "drug" and oid in outside_keys:
             out.node("node_drug_outside.csv", "Drug", oid, name=_s(o["name"]), id_scheme=o["id_scheme"], origin="outside")
         elif kind == "application":
             out.node("node_application.csv", "Application", oid, name=_s(o["name"]))
@@ -438,8 +500,11 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
             if pred not in cl:
                 continue
             r = cl[pred]
-            for target in sorted({i for i in items_of(r["value"]) if i}):
-                end = drug_key.get(target, target) if end_label == "Drug" else target
+            ends = sorted({i for i in items_of(r["value"]) if i})
+            if end_label == "Drug":  # 药对象换成药点（并到同一骨架药的只留一条），过不了药门的不画
+                ends, why = tests_ends(ends, drug_key, gate_out)
+                out.by_rule.update(why)
+            for end in ends:
                 out.rel(fname, oid, end, r["method"], f"claim:{r['claim_id']}", claim_date(r), start_label="Trial", end_label=end_label)
     out.close()
 
@@ -447,15 +512,11 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
     n_obj = {k: v for k, v in source_mark["objects"].items()}
     mapped = sum(1 for oid, k in drug_key.items() if k != oid)
     skel_n = dict(conn.execute(text("SELECT kind, count(*) FROM atlas_skel_nodes WHERE version_id=:v GROUP BY 1"), {"v": version_id}).all())
-    sql_drug_objs = n_obj.get("drug", 0)
-    identity_mapped_sql = one(
-        "SELECT count(*) FROM (SELECT DISTINCT ON (subject_id) value FROM atlas_claims WHERE predicate=:p ORDER BY subject_id, claim_id DESC) x "
-        "WHERE x.value->'anchor'->>'type' IN ('skeleton', 'object')", p=rules["drug_identity_predicate"])
     a1 = {"trial": [out.nodes["Trial"], n_obj.get("trial", 0)],
-          "drug": [out.nodes["Drug"], skel_n.get("drug", 0) + sql_drug_objs - identity_mapped_sql],
+          "drug": [out.nodes["Drug"], skel_n.get("drug", 0) + a1_outside_drugs(conn, version_id, rules)],
           "gene": [out.nodes["Gene"], skel_n.get("gene", 0)]}
     a1 = {k: {"graph": v[0], "source": v[1], "diff": v[0] - v[1]} for k, v in a1.items()}
-    sk = {r[0]: r[1] for r in conn.execute(text(
+    sk ={r[0]: r[1] for r in conn.execute(text(
         "SELECT edge_kind || CASE WHEN edge_kind='drug_gene' AND is_target THEN '+t' ELSE '' END, count(*) FROM atlas_skel_edges "
         "WHERE version_id=:v AND NOT explore_only GROUP BY 1"), {"v": version_id})}
     rel_check = {}
@@ -475,6 +536,24 @@ def export_csv(conn, version_id: int, csv_dir: Path, rules: dict) -> dict:
         nc.append({"name": "试验在不在普查盘里（in_census）", "owner": "M53", "waiting_for": "表 atlas_global_trials 还没有"})
     return {"out": out, "a1": a1, "rel_check": rel_check, "source_mark": source_mark, "not_connected": nc, "label": label,
             "license": ver.license, "mapped_drugs": mapped}
+
+
+def a1_outside_drugs(conn, version_id: int, rules: dict) -> int:
+    """A1 自检用：另用 SQL 数骨架外药点。认药生效、不是"不是药名"的药对象里，① 并到的那个对象（它自己没认上、也不是"不是药名"、
+    是药对象；只数一跳）；② 锚点是骨架药、但这一版骨架里没有那个节点的（它自己是一个点）。"""
+    from sqlalchemy import text
+
+    return conn.execute(text(
+        "WITH i AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate=:p ORDER BY subject_id, claim_id DESC), "
+        "nd AS (SELECT subject_id FROM (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate=:n "
+        "ORDER BY subject_id, claim_id DESC) x WHERE value->>'verdict' = 'not_drug_name'), "
+        "ok AS (SELECT i.subject_id, i.value->'anchor' AS a FROM i JOIN atlas_objects o ON o.object_id = i.subject_id AND o.kind = 'drug' "
+        "WHERE i.value->>'status' = 'matched' AND i.value->'anchor'->>'type' IN ('skeleton', 'object') AND i.subject_id NOT IN (SELECT subject_id FROM nd)) "
+        "SELECT (SELECT count(DISTINCT a->>'object_id') FROM ok WHERE a->>'type' = 'object' AND a->>'object_id' NOT IN (SELECT subject_id FROM ok) "
+        "AND a->>'object_id' NOT IN (SELECT subject_id FROM nd) AND a->>'object_id' IN (SELECT object_id FROM atlas_objects WHERE kind = 'drug')) "
+        "+ (SELECT count(*) FROM ok WHERE a->>'type' = 'skeleton' AND NOT EXISTS (SELECT 1 FROM atlas_skel_nodes s WHERE s.version_id = :v "
+        "AND s.kind = 'drug' AND s.node_id IN (SELECT jsonb_array_elements_text(COALESCE(a->'node_ids', CAST('[]' AS jsonb))))))"),
+        {"p": rules["drug_identity_predicate"], "n": NAME_CHECK_PREDICATE, "v": version_id}).scalar()
 
 
 def write_manifest(out: Out, csv_dir: Path) -> dict:
