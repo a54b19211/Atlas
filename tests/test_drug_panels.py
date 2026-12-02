@@ -78,3 +78,15 @@ def test_same_drug_initial_is_possibly_same_and_differs_unless_same(world):
     assert P.initial("same_drug", A, B, answer="same", engine=world)["differs"] is False
     assert P.initial("same_drug", A, B, answer=None, engine=world)["differs"] is False
     assert P.initial("same_drug", A, "drug:dev_code:Z", engine=world) == {"has_initial": False}
+
+
+def test_not_drug_name_panel_sections(world):
+    with world.begin() as c:
+        c.execute(text("INSERT INTO atlas_claims (subject_id, predicate, value, method) VALUES (:s, 'drug.name_check', CAST(:v AS jsonb), 'registry')"),
+                  {"s": A, "v": '{"verdict": "unsure", "reason": "像剂量写法"}'})
+    pn = P.panel("not_drug_name", A, engine=world)
+    s = {x["key"]: x for x in pn["sections"]}
+    assert pn["kind"] == "not_drug_name" and pn["question"] == "这个写法是不是一个药名？" and s["spelling"]["trials_n"] == 2
+    assert s["r7"]["reason"] == "像剂量写法" and s["r7"]["teacher_only"] is True and s["trials"]["trials"][0]["quote"]
+    empty = {x["key"]: x for x in P.panel("not_drug_name", B, engine=world)["sections"]}
+    assert empty["r7"]["empty"] is True and empty["origin"].get("text") or empty["origin"].get("empty")

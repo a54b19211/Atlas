@@ -162,7 +162,7 @@ def assigned(task: str = Query(pattern="^(judgment|label)$"), assignee: str = Qu
 
 
 @evidence.get("/panel")
-def panel_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
+def panel_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link|not_drug_name)$"), a: str = Query(..., min_length=3, max_length=300),
              b: str | None = Query(None, min_length=3, max_length=300)):
     """判之前的依据面板（不含程序初判）。第一步有国别、同药（a、b）、认药（a）；其他类别返回 unsupported。内网读口。"""
     from core_engine import evidence_panels as P
@@ -174,7 +174,7 @@ def panel_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_li
 
 
 @evidence.get("/initial")
-def initial_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link)$"), a: str = Query(..., min_length=3, max_length=300),
+def initial_of(kind: str = Query(pattern="^(country|same_drug|same_company|drug_link|not_drug_name)$"), a: str = Query(..., min_length=3, max_length=300),
                b: str | None = Query(None, min_length=3, max_length=300), answer: str | None = Query(None, max_length=20)):
     """程序初判：人选完才取；answer 是人选的国家代码（同药是 verdict，same 算一致），回里带 differs。内网读口。"""
     from core_engine import evidence_panels as P

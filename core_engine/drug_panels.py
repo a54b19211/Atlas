@@ -108,3 +108,22 @@ def drug_link_panel(conn, object_id: str) -> dict:
     cands = [{"cid": c["cid"], "anchor": c["anchor"], "name": c["name"], "source": c["source"], "source_text": c["source_text"], "why": c["why"], "card": c["card"]} for c in v["candidates"]]
     secs.append(_sec("candidates", "程序找到的候选（最多 5 个，不是答案）", "程序按名字找的", **({"candidates": cands} if cands else {"empty": True, "note": "没有找到候选"})))
     return {"kind": "drug_link", "object": {"id": object_id, "name": v["name"]}, "ok": v["ok"], "question": "这个写法是哪个药？", "rule": RULE_LINK, "sections": secs}
+
+
+RULE_NAME = "只看这个写法本身是不是一个药名：剂量频次、组别、给药方式、药类统称、安慰剂或对照、器械手术行为都不是药名；拿不准或依据不够就如实选。"
+TOP_NAME = 5
+
+
+def not_drug_name_panel(conn, object_id: str) -> dict:
+    """是不是药名：写法、来历、前五个试验（登记号加干预栏原话）；r7 栏（程序为什么拿不准）只给老师看。"""
+    side = ev.sides_for(conn, object_id)[0]
+    name = side.get("name") or object_id
+    secs = [_sec("spelling", "这个写法在试验里怎么出现的", "官方登记", **({"name": name, "trials_n": side["trials_n"]} if side["trials_n"] else {"empty": True}))]
+    secs.append(_sec("origin", "为什么放在待核里", "程序记录", **({"text": side["origin"]} if side.get("origin") else {"empty": True})))
+    tr = [{"nct": t["nct"], "quote": t["quote"], "sponsor": t["sponsor"]} for t in side["trials"][:TOP_NAME]]
+    secs.append(_sec("trials", "它出现在哪些试验（前 5 个，干预栏原话）", "官方登记", **({"trials": tr, "trials_n": side["trials_n"]} if tr else {"empty": True})))
+    chk = conn.execute(text("SELECT value FROM atlas_claims WHERE predicate = 'drug.name_check' AND subject_id = :s ORDER BY claim_id DESC LIMIT 1"), {"s": object_id}).scalar()
+    why = (chk or {}).get("reason")
+    secs.append(_sec("r7", "程序为什么拿不准是不是药名（只给老师看）", "程序判断，是说明不是结论", teacher_only=True,
+                     **({"reason": why, "verdict": chk.get("verdict")} if why else {"empty": True})))
+    return {"kind": "not_drug_name", "object": {"id": object_id, "name": name}, "question": "这个写法是不是一个药名？", "rule": RULE_NAME, "sections": secs}

@@ -155,7 +155,7 @@ def differs(kind: str, pick: dict | None, answer: str | None) -> bool:
 def panel(kind: str, a: str, b: str | None = None, engine=None) -> dict:
     from db.session import get_engine
 
-    if kind not in ("country", "same_drug", "drug_link"):
+    if kind not in ("country", "same_drug", "drug_link", "not_drug_name"):
         return {"kind": kind, "unsupported": True, "sections": []}
     if kind == "same_drug" and not b:
         raise ValueError("same_drug 要两个对象：a 和 b")
@@ -165,6 +165,8 @@ def panel(kind: str, a: str, b: str | None = None, engine=None) -> dict:
             return drug_panels.same_drug_panel(conn, a, b)
         if kind == "drug_link":
             return drug_panels.drug_link_panel(conn, a)
+        if kind == "not_drug_name":
+            return drug_panels.not_drug_name_panel(conn, a)
         return country_panel(conn, a)
 
 
