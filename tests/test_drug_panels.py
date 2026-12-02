@@ -70,3 +70,11 @@ def test_drug_link_without_candidates_is_empty(world, monkeypatch):
                                                        "spelling_side": {"ref": oid, "name": "DrugA", "trials_n": 0, "trials": [], "origin": None}})
     pn = P.panel("drug_link", A, engine=world)
     assert pn["ok"] is False and sec(pn, "spelling")["empty"] is True and sec(pn, "candidates")["empty"] is True
+
+
+def test_same_drug_initial_is_possibly_same_and_differs_unless_same(world):
+    got = P.initial("same_drug", A, B, answer="different", engine=world)
+    assert got["has_initial"] and got["pick"] == "same" and got["differs"] is True
+    assert P.initial("same_drug", A, B, answer="same", engine=world)["differs"] is False
+    assert P.initial("same_drug", A, B, answer=None, engine=world)["differs"] is False
+    assert P.initial("same_drug", A, "drug:dev_code:Z", engine=world) == {"has_initial": False}

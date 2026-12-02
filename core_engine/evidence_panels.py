@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from config.settings import APP
 from core_engine import drug_panels
+from core_engine import evidence as ev
 
 CN_CODES = ("CN", "HK", "MO")
 ORG_PREFIX = "org:registry_name:"
@@ -126,6 +127,10 @@ def country_panel(conn, org_id: str, fda=fda_fetch) -> dict:
 # ── 程序初判（选完才给）────────────────────────────────────────────────
 def program_pick(conn, kind: str, a: str, b: str | None = None) -> dict | None:
     """{pick, how}。国别：上网查或模型判的国别（和等人核清单同一来源）；没有就 None。其他类别这一版还没有。"""
+    if kind == "same_drug":  # 程序只会说“可能是同一个”（drug.possibly_same 待人核）；没有待核说法就没有初判
+        if not b or not ev.pair_origin(conn, a, b):
+            return None
+        return {"pick": "same", "how": "程序判可能是同一个，没人核过"}
     if kind != "country":
         return None
     sp = _sponsor(conn, a)
@@ -139,6 +144,8 @@ def program_pick(conn, kind: str, a: str, b: str | None = None) -> dict | None:
 
 def differs(kind: str, pick: dict | None, answer: str | None) -> bool:
     """人选的和初判不一致。answer 是人选的国家代码；没选国家（拿不准、依据不够）不算不一致。"""
+    if kind == "same_drug":  # answer 是人选的 verdict；选了“同一个”算一致，其他算不一致
+        return bool(pick and answer and answer != "same")
     if not pick or not answer or kind != "country":
         return False
     p, x = pick["pick"].upper(), answer.upper()
