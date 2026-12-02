@@ -74,6 +74,7 @@ def _drug_linking(conn) -> dict:
     """页面药数旁要写的两句（字段名固定）：
     linked＝认上的药（最新一条认药说法是"对上了"、而且对上的是底图、ChEMBL 或 NCI 里的药）；
     linked_ai_pass_pending_teacher＝其中靠"AI 抽检通过、待老师复看"的小类转自动连的；linked_teacher_passed＝其中老师复看通过的；
+    linked_merge_rule＝按规则并的（去剂型剂量后同名并到别的对象上），页面把它算进"认上的药"（linked 的口径不改）；
     names_unchecked＝还没核的药名数（名字过了筛、像药名、但没人也没模型核过）；names_unsure＝拿不准的药名数。"""
     row = conn.execute(text(
         "WITH i AS (SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate = 'drug.identity' ORDER BY subject_id, claim_id DESC), "
@@ -81,8 +82,10 @@ def _drug_linking(conn) -> dict:
         "l AS (SELECT value FROM i WHERE value->>'status' = 'matched' AND value->'anchor'->>'type' IN ('skeleton', 'chembl', 'ncit')) "
         "SELECT (SELECT count(*) FROM l) AS linked, (SELECT count(*) FROM l WHERE value->>'audit_state' = 'ai_pass_pending_teacher') AS ai_pending, "
         "(SELECT count(*) FROM l WHERE value->>'audit_state' = 'passed') AS teacher_passed, "
+        "(SELECT count(*) FROM i WHERE value->>'status' = 'matched' AND value->>'step' = 'merge_rule') AS merge_rule, "
         "(SELECT count(*) FROM n WHERE value->>'verdict' = 'unchecked') AS unchecked, (SELECT count(*) FROM n WHERE value->>'verdict' = 'unsure') AS unsure")).mappings().one()
     return {"linked": int(row["linked"]), "linked_ai_pass_pending_teacher": int(row["ai_pending"]), "linked_teacher_passed": int(row["teacher_passed"]),
+            "linked_merge_rule": int(row["merge_rule"]),
             "names_unchecked": int(row["unchecked"]), "names_unsure": int(row["unsure"])}
 
 

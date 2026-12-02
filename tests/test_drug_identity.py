@@ -394,8 +394,20 @@ def test_promote_eligible_writes_matched_with_audit_trail_only_for_eligible_subc
     with ieng.begin() as conn:
         lk = inventory._drug_linking(conn)
     assert lk["linked"] >= 1 and lk["linked_ai_pass_pending_teacher"] >= 1 and lk["linked_teacher_passed"] == 0 and "names_unchecked" in lk
+    assert lk["linked_merge_rule"] == 0
     back = di.demote_subclass(ieng, sub, "乙", "测试撤回", apply=True)
     assert back["demote"] >= 1
     with ieng.connect() as conn:
         v2 = conn.execute(text("SELECT value FROM atlas_claims WHERE subject_id='drug:name:trastuzumab' AND predicate='drug.identity' ORDER BY claim_id DESC LIMIT 1")).scalar()
     assert v2["status"] == "human" and v2["step"] == "demoted" and v2["by"] == "乙" and v2["demotes_claim_id"]
+
+
+def test_linked_merge_rule_counts_the_rule_merged_drugs_separately_and_linked_does_not_change(ieng):
+    from core_engine import inventory
+
+    with ieng.begin() as conn:
+        objects.append_claim(conn, {"subject_id": "drug:name:newdrugx", "predicate": "drug.identity", "method": "registry", "version_id": None, "quote": "x",
+                                    "value": {"anchor": {"type": "object", "object_id": "drug:name:trastuzumab"}, "status": "matched", "step": "merge_rule", "reason": "按规则并",
+                                              "matched_name": "x", "candidates": [], "checks": {}}})
+        lk = inventory._drug_linking(conn)
+    assert lk["linked_merge_rule"] == 1 and lk["linked"] == 0  # linked 只数认到底图、ChEMBL、NCI 药的；页面把两个加起来

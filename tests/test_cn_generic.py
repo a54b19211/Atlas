@@ -215,6 +215,8 @@ def test_apply_writes_names_pairs_and_application_links_and_a_second_run_adds_no
         objects._upsert_object(conn, {"object_id": app, "kind": "application", "id_scheme": "cde_accept", "id_value": "CYHS2600001", "name": "阿托伐他汀钙片"})
         objects.append_claim(conn, {"subject_id": app, "predicate": "app.drug_name", "value": "阿托伐他汀钙片", "quote": "q", "method": "registry", "version_id": "va"})
         objects.append_claim(conn, {"subject_id": app, "predicate": "app.drug_type", "value": "化药", "quote": "q", "method": "registry", "version_id": "va"})
+        for k in ("cefalexin", "cephalexin"):  # 不再替"一名多药"新建药对象：待人核的对子只在两边药对象都已存在时才写
+            objects._upsert_object(conn, {"object_id": f"drug:name:{k}", "kind": "drug", "id_scheme": "name", "id_value": k, "name": k})
     snapshots = []
     for _ in range(2):
         groups = cg.resolve_groups(cg.group_pairs(prepared), resolver, EXISTING)
@@ -282,3 +284,29 @@ def test_the_typo_rule_leaves_alone_names_with_two_sources_existing_objects_and_
     assert cg.resolve_groups(groups, fake_resolver({"praetosterone": ("matched", "skeleton:P")}), EXISTING, KNOWN, support)["普拉睾酮"]["status"] == "matched"
     groups, support = typo_groups("Praetosterone vaginal suppository")
     assert cg.resolve_groups(groups, fake_resolver({}), EXISTING)["普拉睾酮"]["status"] == "new"  # 不给已知名字表就不判
+
+
+# ── M68：中文名只连"认上的药"（最新认药说法是 matched），其余只出候选 ─────────────────────
+LINKED = {"objects": {"drug:name:atorvastatin", "drug:name:newx"}, "by_anchor": {"skeleton:C1": "drug:name:atorvastatin"},
+          "ok": {"drug:name:atorvastatin"}, "state": {"drug:name:atorvastatin": "matched", "drug:name:newx": "new", "drug:name:candy": "human"}}
+
+
+def test_only_linked_drugs_are_targets_everything_else_is_a_candidate_and_nothing_is_written_for_it():
+    ps = [cg.prepare(pair("阿托伐他汀钙片", "Atorvastatin Calcium Tablets"), CFG), cg.prepare(pair("某新药片", "Newx", record="r2"), CFG),
+          cg.prepare(pair("某候选药片", "Candy", record="r3"), CFG)]
+    out = cg.resolve_groups(cg.group_pairs(ps), fake_resolver({"atorvastatin": ("matched", "skeleton:C1"), "candy": ("matched", "skeleton:C2")}), LINKED)
+    by = {g["pairs"][0]["en"]: g for g in out.values()}
+    assert by["Atorvastatin Calcium Tablets"]["status"] == "matched" and by["Atorvastatin Calcium Tablets"]["object_id"] == "drug:name:atorvastatin"
+    assert by["Newx"]["status"] == "candidate" and by["Newx"]["object_id"] is None and by["Newx"]["candidate_object"] == "drug:name:newx"  # 新药没认上：只出候选
+    assert by["Candy"]["status"] == "candidate" and "认药状态" in by["Candy"]["reason"]
+    idx = cg.cn_index(out)
+    assert set(idx) == {"阿托伐他汀"}  # 候选不进查找表：受理号、名单连不上
+    old = cg.resolve_groups(cg.group_pairs(ps[:2]), fake_resolver({"atorvastatin": ("matched", "skeleton:C1")}), EXISTING)
+    assert {g["status"] for g in old.values()} <= {"matched", "new"}  # 旧口径（existing 没有 ok）行为不变
+
+
+def test_english_supplement_lookup_only_finds_linked_drugs_and_never_creates_objects():
+    index = {}
+    lk = cg.Lookup(index, CFG, fake_resolver({"atorvastatin": ("matched", "skeleton:C1"), "candy": ("matched", "skeleton:C2")}), LINKED)
+    assert lk.find("Atorvastatin")["object_id"] == "drug:name:atorvastatin"
+    assert lk.find("Candy") is None and lk.find("Brandnew") is None and lk.new_en == {}

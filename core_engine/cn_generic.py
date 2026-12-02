@@ -334,9 +334,30 @@ def resolve_groups(groups: dict[str, dict], resolver, existing: dict, known: dic
             if near:
                 g.update(status="pending_typo", object_id=None, anchor="typo_of:" + near[0], en_key=best, reason=f"疑似官方拼错：只在一处出现，和已知名字 {near[0]} 只差 {near[1]} 个字符")
                 continue
+        if existing.get("ok") is not None:
+            target = ok_target(r, anchor, objects.object_id("drug", "name", best), existing)
+            if target is None:  # 目标不是认上的药：只出候选，不写中文名、不连受理号和名单、不新建认药（M68，产品 12-02）
+                st = existing["state"].get(oid) or "还没有认药结果"
+                g.update(status="candidate", object_id=None, candidate_object=oid, anchor=anchor, en_key=best, identity=r["identity"], resolve=r["result"],
+                         reason=f"对上的药还不是认上的药（认药状态：{st}），只出候选")
+                continue
+            oid = target
         g.update(status="matched" if r["status"] == "matched" else "new", object_id=oid, anchor=anchor, en_key=best,
                  identity=r["identity"], resolve=r["result"], reason="")
     return groups
+
+
+def ok_target(r: dict, anchor: str, name_oid: str, existing: dict) -> str | None:
+    """英文名对到的药对象里，哪个是"认上的药"（最新 drug.identity 是 matched）：锚点上已有的认上的药优先，其次英文名自己的药对象（要认上了才算）。没有就是 None。"""
+    ok = existing["ok"]
+    if r["status"] == "matched":
+        if anchor.startswith("object:"):
+            t = anchor.split(":", 1)[1]
+            return t if t in ok else None
+        t = existing["by_anchor"].get(anchor)
+        if t and t in ok:
+            return t
+    return name_oid if name_oid in ok else None
 
 
 def cn_index(groups: dict[str, dict]) -> dict[str, dict]:
@@ -373,10 +394,15 @@ class Lookup:
             r = self.en_resolver(ei["key"], info["full"])
             if r["status"] != "matched":
                 return None
-            oid = r["anchor_id"].split(":", 1)[1] if r["anchor_id"].startswith("object:") else \
-                self.existing["by_anchor"].get(r["anchor_id"]) or objects.object_id("drug", "name", ei["key"])
-            if oid not in self.existing["objects"]:
-                self.new_en[oid] = ei["key"]
+            if self.existing.get("ok") is not None:
+                oid = ok_target(r, r["anchor_id"], objects.object_id("drug", "name", ei["key"]), self.existing)
+                if oid is None:
+                    return None
+            else:
+                oid = r["anchor_id"].split(":", 1)[1] if r["anchor_id"].startswith("object:") else \
+                    self.existing["by_anchor"].get(r["anchor_id"]) or objects.object_id("drug", "name", ei["key"])
+                if oid not in self.existing["objects"]:
+                    self.new_en[oid] = ei["key"]
             return {"object_id": oid, "via": "en_generic", "cn_main": ei["key"], "pair": {"source": "m52", "record": "", "en": info["full"]}}
         return None
 
@@ -388,9 +414,12 @@ class Lookup:
 # ── 读库 ──────────────────────────────────────────────────────────────
 def read_existing(conn) -> dict:
     objs = {r[0] for r in conn.execute(text("SELECT object_id FROM atlas_objects WHERE kind='drug'"))}
-    by_anchor = {}
+    by_anchor, ok, state = {}, set(), {}
     for r in conn.execute(text("SELECT DISTINCT ON (subject_id) subject_id, value FROM atlas_claims WHERE predicate='drug.identity' ORDER BY subject_id, claim_id DESC")):
         v = r.value or {}
+        state[r.subject_id] = v.get("status")
+        if v.get("status") == "matched":
+            ok.add(r.subject_id)  # 认上的药：最新一条认药说法是"对上了"（含 AI 抽检通过待老师复看的，含规则并的）
         if v.get("status") == "matched" and v.get("anchor"):
             try:
                 a = anchor_id(v)
@@ -400,7 +429,7 @@ def read_existing(conn) -> dict:
                 by_anchor.setdefault(a, r.subject_id)
                 if r.subject_id < by_anchor[a]:
                     by_anchor[a] = r.subject_id
-    return {"objects": objs, "by_anchor": by_anchor}
+    return {"objects": objs, "by_anchor": by_anchor, "ok": ok, "state": state}
 
 
 def read_latest(conn, predicate: str, scalar: bool = True) -> dict[str, str]:
@@ -495,8 +524,7 @@ def write_drug_claims(conn, groups: dict) -> dict:
                     stat["drug.name_cn"] += 1
         elif g.get("status") == "pending_multi":
             objs = sorted(set(g["objects"].values()))
-            for o in objs:
-                ensure_drug(conn, o, o.rsplit(":", 1)[-1], o.rsplit(":", 1)[-1])
+            objs = [o for o in objs if conn.execute(text("SELECT 1 FROM atlas_objects WHERE object_id=:o"), {"o": o}).first()]  # 不新建药对象
             for a in objs:
                 for b in objs:
                     if a < b and append_multi(conn, {"subject_id": a, "predicate": "drug.possibly_same", "method": "registry", "quote": g["main"],
@@ -577,7 +605,8 @@ def link_regulatory(conn, lookup: Lookup, apply: bool) -> dict:
 
 
 # ── 跑一遍 ────────────────────────────────────────────────────────────
-def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
+def run(engine, apply: bool = False, fabric: bool = True, records=None, sample: int | None = None, seed: int = 20261202,
+        spot_out: str | None = None, ok_extra: set | None = None) -> dict:
     from core_engine import drug_identity
 
     cfg, m52cfg, words = load_words(), drug_identity.load_config(), objects.load_drug_words()
@@ -585,6 +614,8 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
         conn.execute(text("SET LOCAL statement_timeout = '300s'"))
         idx = drug_identity.load_index(conn)
         existing = read_existing(conn)
+        if ok_extra:  # 预演用：假设这些药对象已经认上了（比如抽检过关的小类转自动连以后）
+            existing["ok"] |= set(ok_extra)
         xx = read_xxgk_names(conn)
         stored = [dict(r._mapping) for r in conn.execute(text("SELECT cn_full AS cn, en_raw AS en, source, source_record_id AS record, version_id, quote FROM atlas_cn_pairs WHERE source <> 'cde_xxgk'"))] if not fabric else []
     pairs = (read_fabric_pairs(records) if fabric else stored) + bracket_pairs(xx)
@@ -596,13 +627,27 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
         codes = {p["code"] for p in g["pairs"] if "code" in p}
         if codes and g.get("status") != "pending_multi" and len(codes) == 1:
             c = next(iter(codes))
+            if existing.get("ok") is not None and objects.object_id("drug", "dev_code", c) not in existing["ok"]:
+                g.update(status="candidate", object_id=None, candidate_object=objects.object_id("drug", "dev_code", c), anchor="dev_code:" + c, en_key=c,
+                         reason="括号里的代号对象还不是认上的药，只出候选")
+                continue
             g.update(status="matched", object_id=objects.object_id("drug", "dev_code", c), anchor="dev_code:" + c, en_key=c, reason="",
                      resolve={"identity": {"status": "matched", "anchor": {"type": "object", "object_id": objects.object_id("drug", "dev_code", c)}, "reason": "括号代号", "matched_name": c, "candidates": []}, "method": "registry"})
+    sampled = None
+    if sample:  # 只写随机抽到的对子：其余组这一遍当候选，不写、不连
+        ok_keys = sorted(m for m, g in groups.items() if g.get("status") in STATUS_OK)
+        sampled = set(random.Random(seed).sample(ok_keys, min(sample, len(ok_keys))))
+        for m in ok_keys:
+            if m not in sampled:
+                groups[m]["status"], groups[m]["reason"] = "not_sampled", "这一遍只写随机抽到的对子"
     index = cn_index(groups)
     lookup = Lookup(index, cfg, resolver, existing)
+    out_spot = spot_table(groups, existing, spot_out, sampled) if spot_out else None
     out = {"pairs_read": len(pairs), "pairs_usable": sum(1 for p in prepared if not p["skip"]), "skipped": dict(Counter(p["skip"] for p in prepared if p["skip"])),
            "cn_main_groups": len(groups), "groups_by_status": dict(Counter(g.get("status", "unresolved") for g in groups.values())),
-           "index_size": len(index), "dry_run": not apply}
+           "index_size": len(index), "dry_run": not apply, "sample": sample, "seed": seed, "spot_table": out_spot,
+           "target_check": {"connect_to_linked_drug": sum(1 for g in groups.values() if g.get("status") in STATUS_OK or g.get("status") == "not_sampled"),
+                            "downgraded_to_candidate": sum(1 for g in groups.values() if g.get("status") == "candidate")}}
     with engine.begin() as conn:
         conn.execute(text("SET LOCAL statement_timeout = '600s'"))
         if apply:
@@ -619,6 +664,24 @@ def run(engine, apply: bool = False, fabric: bool = True, records=None) -> dict:
     out["typo_suspects"] = [{"cn": g["main"], "key": g["en_key"], "reason": g["reason"]} for g in groups.values() if g.get("status") == "pending_typo"]
     out["pending_examples"] = [{"cn": g["main"], "keys": sorted(g.get("keys", {})), "reason": g.get("reason")} for g in groups.values() if str(g.get("status", "")).startswith("pending")][:10]
     return out
+
+
+def spot_table(groups: dict, existing: dict, path: str, sampled: set | None = None) -> dict:
+    """抽检表：对上了的组（有 --sample 就是抽到的）一行一组：中文名、英文名、目标药对象、目标认药状态、来源和记录号、判断栏留空给人填。"""
+    import csv
+
+    rows = []
+    for main, g in sorted(groups.items()):
+        if g.get("status") not in STATUS_OK and not (sampled and main in sampled):
+            continue
+        p = g["pairs"][0]
+        rows.append({"中文名": main, "英文名": p["en"], "目标药对象": g.get("object_id") or g.get("candidate_object") or "", "目标认药状态": existing["state"].get(g.get("object_id"), "") if existing.get("state") else "",
+                     "来源": p["source"], "记录号": p["record"], "组内对子数": len(g["pairs"]), "correct(是/否)": ""})
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["中文名"])
+        w.writeheader()
+        w.writerows(rows)
+    return {"path": path, "rows": len(rows)}
 
 
 # ── 报数、抽样 ────────────────────────────────────────────────────────
@@ -691,10 +754,12 @@ def main(argv=None) -> int:
     ap.add_argument("--no-fabric", action="store_true")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--sample", type=int, help="run：只写随机抽到的 N 个对子（组）")
+    ap.add_argument("--spot-out", help="run：抽检表输出路径")
     args = ap.parse_args(argv)
     eng = get_engine()
     if args.command == "run":
-        out = run(eng, apply=args.apply, fabric=not args.no_fabric)
+        out = run(eng, apply=args.apply, fabric=not args.no_fabric, sample=args.sample, seed=args.seed if args.sample else 20261202, spot_out=args.spot_out)
     elif args.command == "report":
         out = report(eng)
     else:
