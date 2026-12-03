@@ -360,10 +360,10 @@ def differs(kind: str, pick: dict | None, answer: str | None) -> bool:
 def panel(kind: str, a: str, b: str | None = None, engine=None) -> dict:
     from db.session import get_engine
 
-    if kind not in ("country", "same_drug", "drug_link", "not_drug_name"):
+    if kind not in ("country", "same_drug", "drug_link", "not_drug_name", "same_company"):
         return {"kind": kind, "unsupported": True, "sections": []}
-    if kind == "same_drug" and not b:
-        raise ValueError("same_drug 要两个对象：a 和 b")
+    if kind in ("same_drug", "same_company") and not b:
+        raise ValueError(f"{kind} 要两个对象：a 和 b")
     with (engine or get_engine()).connect() as conn:
         conn.execute(text("SET LOCAL statement_timeout = '30s'"))
         if kind == "same_drug":
@@ -372,6 +372,10 @@ def panel(kind: str, a: str, b: str | None = None, engine=None) -> dict:
             return drug_panels.drug_link_panel(conn, a)
         if kind == "not_drug_name":
             return drug_panels.not_drug_name_panel(conn, a)
+        if kind == "same_company":
+            from core_engine.company_panels import company_panel
+
+            return company_panel(conn, a, b)
         return country_panel(conn, a)
 
 

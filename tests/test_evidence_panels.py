@@ -78,7 +78,9 @@ def test_initial_only_by_itself_and_differs_rule(census):
     assert P.differs("country", pick, None) is False  # 拿不准、依据不够：没有结论，不算不一致
     got = P.initial("country", ORG, answer="US", engine=census)
     assert got["has_initial"] and got["differs"] is True and P.initial("country", "org:registry_name:nobody", engine=census) == {"has_initial": False}
-    assert P.panel("same_company", "org:registry_name:x", engine=census)["unsupported"] is True
+    assert P.panel("other_kind", "org:registry_name:x", engine=census)["unsupported"] is True
+    with pytest.raises(ValueError):  # 同一家公司有面板了，要两个对象
+        P.panel("same_company", "org:registry_name:x", engine=census)
 
 
 def sub(eng, **kw):
