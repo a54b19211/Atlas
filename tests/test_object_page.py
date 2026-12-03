@@ -160,3 +160,37 @@ def test_object_page_claims_carry_the_pdf_gate():
     items = [{"version_id": "a" * 64, "label": "上市代码"}, {"version_id": None, "label": "x"}]
     out = op.mark_gate(items, ask=lambda ids: {"a" * 64: {"status": "暂缓", "reason": "正文没过门", "doc_kind": "港股公告"}})
     assert out[0]["parse_gate"]["status"] == "暂缓" and "解析未过门" in out[0]["parse_gate_note"] and "parse_gate" not in out[1]
+
+
+
+class _TlConn:
+    """只够 _timeline 用的假连接：一条试验说到这个药，原件日期 = 首次登记日 或不同。"""
+
+    def __init__(self, day, first):
+        self.day, self.first = day, first
+
+    def execute(self, sql, params=None):
+        q = str(sql)
+        class R(list):
+            def mappings(self):
+                return self
+            def all(self):
+                return list(self)
+        if "trial.first_posted" in q:
+            return R([("trial:nct:NCT1", self.first)])
+        if "FROM atlas_objects" in q:
+            return R([("trial:nct:NCT1", "一项试验")])
+        if "reg.list" in q:
+            return R([])
+        if "c.subject_id = :o" in q:
+            return R([])
+        from datetime import date
+        return R([{"claim_id": 1, "subject_id": "trial:nct:NCT1", "predicate": "trial.test_drugs", "value": {}, "method": "registry",
+                   "version_id": None, "quote": "", "event_date": None, "source_date": date.fromisoformat(self.day), "created_at": None}])
+
+
+def test_timeline_says_registered_when_first_posted_is_the_same_day():
+    same = op._timeline(_TlConn("2026-11-30", "2026-11-30"), "drug:name:x", "1=1", {}, False, lambda v: {})
+    assert same[0]["text"].startswith("试验登记：") and "sub" not in same[0]
+    later = op._timeline(_TlConn("2026-11-30", "2013-03-04"), "drug:name:x", "1=1", {}, False, lambda v: {})
+    assert later[0]["text"].startswith("试验登记有更新：") and later[0]["sub"] == "首次登记 2013-03-04"

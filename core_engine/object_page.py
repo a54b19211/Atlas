@@ -819,14 +819,16 @@ def org_roles(conn, ref: str, sources) -> dict:
     groups = []
     for role in ("上市许可持有人", "生产企业", *sorted(r for r in roles if r not in ("上市许可持有人", "生产企业"))):
         items = sorted(roles.get(role, []), key=lambda i: i["text"])
-        groups.append({"role": role, "what": "产品（批准文号）", "count": len(items),
+        groups.append({"role": role, "what": "产品（批准文号）", "count": len(items), "by_name": True, "field": f"{role}一栏",
                        "items": [provenance.stamp({"text": i["text"], "ref": i["product_ref"] if i["product_ref"] in have else None,
                                                    "source": src.get(i["version_id"]) or ({"url": i["url"], "title": ""} if i.get("url") else None)},
                                                   i["version_id"]) for i in items[:ROLE_ITEMS_MAX]]})
-    groups.append({"role": "申请人", "what": "受理号", "count": len(applicant),
+    groups.append({"role": "申请人", "what": "受理号", "count": len(applicant), "by_name": True, "field": "申请人一栏",
                    "items": [provenance.stamp({"text": i["text"], "ref": i["ref"], "source": src.get(i["version_id"])}, i["version_id"])
                              for i in applicant[:ROLE_ITEMS_MAX]]})
-    return {"groups": groups, "note": "按角色数：一个批准文号算一个产品，一个受理号算一个；撤销了的不算；同一家的子公司、别名不合并（公司没认准前不合）"}
+    # 三类都是按名字汇集的（T1-05：目录集持有人、生产厂商一栏和受理表企业名称一栏的名字整串对上这家），不是对象引用
+    return {"groups": groups, "by_name": all(g["by_name"] for g in groups),
+            "note": "按名字汇集：原件那一栏写着这家公司的名字就算（按名字对的，还没连成对象）；一个批准文号算一个产品，一个受理号算一个；撤销了的不算；同一家的子公司、别名不合并"}
 
 
 def mark_gate(items: list[dict], ask=None) -> list[dict]:
@@ -957,6 +959,9 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
     for day, r in picked:
         head = r["predicate"].split(".")[0]
         what = "首次登记" if r["predicate"] == "trial.first_posted" else TIMELINE_KIND.get(head, "记录")
+        first = str(firsts.get(r["subject_id"]) or "")[:10]
+        if head == "trial" and r["predicate"] != "trial.first_posted" and first and first == day:
+            what = "试验登记"  # 首次登记就是这一天：不是“有更新”
         if head == "reg" and lists.get(r["subject_id"]):
             what = "进" + LIST_LABEL.get(lists[r["subject_id"]], "监管名单")
         who = names.get(r["subject_id"]) or ""
@@ -964,8 +969,8 @@ def _timeline(conn, ref, where, params, by_name, sources) -> list[dict]:
         out.append(provenance.stamp({"date": day, "kind": what, "text": f"{what}：{who}" if who and r["subject_id"] != ref else (what if r["predicate"] == "app.accept_date" else f"{what}：{label_of(r['predicate'])[0]}"),
                     "claim_id": r["claim_id"], "source": s, "ref": r["subject_id"] if r["subject_id"] != ref else None,
                     "position": label_of(r["predicate"])[0]}, r["version_id"]))
-        if head == "trial" and r["predicate"] != "trial.first_posted" and firsts.get(r["subject_id"]):
-            out[-1]["sub"] = f"首次登记 {str(firsts[r['subject_id']])[:10]}"  # 另起一行
+        if head == "trial" and r["predicate"] != "trial.first_posted" and first and first != day:
+            out[-1]["sub"] = f"首次登记 {first}"  # 另起一行
     return out
 
 
