@@ -107,7 +107,7 @@ def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug
 
 
 @router.get("/trail")
-def trail(kind: str | None = Query(None, pattern="^(country|same_drug|same_company|link_drug)$"), by: str | None = Query(None, max_length=100),
+def trail(kind: str | None = Query(None, pattern="^(country|same_drug|same_company|link_drug|name_check)$"), by: str | None = Query(None, max_length=100),
           since: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), cursor: int | None = Query(None, ge=1),
           limit: int = Query(50, ge=1, le=100)):
     return _run(judgments.trail, kind=kind, by=by, since=since, cursor=cursor, limit=limit)
