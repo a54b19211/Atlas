@@ -600,6 +600,63 @@ def for_audience(rows: list[dict], audience: str | None) -> list[dict]:
     raise JudgmentError("bad_audience", "没有这种给谁")
 
 
+# ── 优先级分档和对得平的计数（第二阶段，12-03）──────────────────────────────
+# 每条待判一个分档：student_ready 能交给学生的；teacher_only 只给老师判的（研发代号那批）；teacher_ready 学生判不了、老师判的（同一家公司）；
+# held_tier4 认药第 4 档，暂不发。可判＝前三档之和。两条等式：总数＝可判＋不发给学生的；各类可判数之和＝可判数。
+BUCKETS = ("student_ready", "teacher_only", "teacher_ready", "held_tier4")
+ACTIONABLE = ("student_ready", "teacher_only", "teacher_ready")
+BUCKET_LABEL = {"student_ready": "可判：交给学生", "teacher_only": "可判：只给老师（研发代号）", "teacher_ready": "可判：老师判（学生判不了）",
+                "held_tier4": "不发给学生：认药第 4 档，暂存"}
+
+
+def bucket_of(r: dict) -> str:
+    """一条待判在哪一档（和 for_audience 的 student 同一口径）。纯函数。"""
+    if r.get("teacher_only"):
+        return "teacher_only"
+    if r["kind"] == "drug_link" and r.get("tier", 0) > STUDENT_LAST_TIER:
+        return "held_tier4"
+    return "student_ready" if r["kind"] in STUDENT_KINDS else "teacher_ready"
+
+
+def tally(rows: list[dict]) -> dict:
+    """对得平的计数（纯函数）：总数、可判、不发给学生的，各档、各类可判数、认药各档怎么分，43 家标几条；两条等式算好一起给。"""
+    by_bucket = Counter(r["bucket"] for r in rows)
+    actionable = sum(by_bucket[b] for b in ACTIONABLE)
+    held = by_bucket["held_tier4"]
+    kinds = {k: sum(1 for r in rows if r["kind"] == k and r["bucket"] in ACTIONABLE) for k in PENDING_KINDS}
+    tiers = {}
+    for r in rows:
+        if r["kind"] == "drug_link":
+            t = tiers.setdefault(str(r.get("tier", 0)), {"label": TIER_LABEL.get(r.get("tier", 0), ""), "student_ready": 0, "teacher_only": 0, "held_tier4": 0})
+            t[r["bucket"]] = t.get(r["bucket"], 0) + 1
+    k43 = Counter(t["level"] for r in rows for t in r.get("priority_tags") or [] if t.get("tag") == "key43")
+    total = len(rows)
+    return {
+        "total": total, "actionable": actionable, "held": held,
+        "by_bucket": {b: by_bucket[b] for b in BUCKETS}, "bucket_labels": BUCKET_LABEL,
+        "actionable_by_kind": kinds, "drug_link_tiers": dict(sorted(tiers.items())),
+        "key43": {"事实": k43["事实"], "候选": k43["候选"]},
+        "equations": {
+            "total": {"text": f"总数 {total} ＝ 可判 {actionable} ＋ 不发给学生的 {held}", "ok": total == actionable + held},
+            "kinds": {"text": "各类可判 " + " ＋ ".join(str(kinds[k]) for k in PENDING_KINDS) + f" ＝ 可判 {actionable}",
+                      "ok": sum(kinds.values()) == actionable, "order": list(PENDING_KINDS)},
+        },
+    }
+
+
+def filter_rows(rows: list[dict], bucket: str | None = None, tier: int | None = None) -> list[dict]:
+    """按档（含 key43：带 43 家标的）、按认药档筛。纯函数。"""
+    if bucket == "key43":
+        rows = [r for r in rows if any(t.get("tag") == "key43" for t in r.get("priority_tags") or [])]
+    elif bucket:
+        if bucket not in BUCKETS:
+            raise JudgmentError("bad_bucket", "没有这一档")
+        rows = [r for r in rows if r["bucket"] == bucket]
+    if tier is not None:
+        rows = [r for r in rows if r["kind"] == "drug_link" and r.get("tier", 0) == tier]
+    return rows
+
+
 def cut(rows: list, offset: int = 0, limit: int | None = None) -> tuple[list, dict]:
     """真要截断时说清楚还有多少没给：total 是筛完的全数，remaining 是这一页之后还剩几行，next_offset 是下一页从哪开始（没有了就是空）。"""
     page = rows[offset:offset + limit] if limit else rows[offset:]
@@ -608,7 +665,8 @@ def cut(rows: list, offset: int = 0, limit: int | None = None) -> tuple[list, di
                   "next_offset": offset + len(page) if remaining else None}
 
 
-def pending(kind: str | None = None, limit: int | None = None, engine=None, audience: str | None = None, offset: int = 0) -> dict:
+def pending(kind: str | None = None, limit: int | None = None, engine=None, audience: str | None = None, offset: int = 0,
+            bucket: str | None = None, tier: int | None = None) -> dict:
     """三类待判断：模型判成中国但标了要复核且无复核结论的公司；最新一条 drug.possibly_same 仍是"待人核"的药对（两边只算一对）；
     最新一条 drug.name_check 是 unsure 且没被人复核过的药。每行带涉及的试验登记号（最多 200 个）和 trials 个数，
     排序在雷达侧（要加上本周信号和卡）；这里按试验数、名字稳定排。counts 是各类的全数，不受 audience、limit 影响。
@@ -707,11 +765,22 @@ def pending(kind: str | None = None, limit: int | None = None, engine=None, audi
     # 只给老师的排最前（12-02 补法，留着：要截断时它们也不会被截到后面）
     link_rows.sort(key=lambda r: (not r.get("teacher_only"), r["tier"], -r["trials"], r["object"]["name"] or ""))
     rows += link_rows
-    rows = for_audience(rows, audience)
+    from core_engine import key43  # 43 家重点企业的标（名单读不到就不打标）
+
+    k43 = key43.load()
+    with (engine or get_engine()).connect() as conn:
+        _timeout(conn)
+        drugs43 = key43.drug_hits(conn, k43) if k43 and any(r["kind"] != "country" for r in rows) else {}
+    key43.tag_rows(rows, drugs43, k43)
+    for r in rows:
+        r["bucket"] = bucket_of(r)
+    whole = tally(rows)  # 筛给谁、筛档之前的整池：老师页、管理页的总数不随筛选归零
+    rows = filter_rows(for_audience(rows, audience), bucket, tier)
     page, more = cut(rows, offset, limit)
     tiers = Counter(g["tier"] for g in groups)
     return {"counts": counts, "rows": page, "audience": audience, **more, "audience_counts": dict(Counter(r["kind"] for r in rows)),
-            "drug_link_objects": len(links), "drug_link_tiers": {TIER_LABEL[t]: tiers[t] for t in sorted(TIER_LABEL)}}
+            "drug_link_objects": len(links), "drug_link_tiers": {TIER_LABEL[t]: tiers[t] for t in sorted(TIER_LABEL)}, "tally": whole,
+            "key43_loaded": len(k43)}
 
 
 # ── 留痕 ──────────────────────────────────────────────────────────────

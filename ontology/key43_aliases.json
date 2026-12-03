@@ -1,0 +1,35 @@
+{
+ "note": "43 家重点企业的写法。legal：官方原件上的法人全称（和名单写法不同时才写，出处见 /data/docs/开发线-2号/43家/43家-清单.csv，看原件页图核过）；verified：已核的别名（主人确认后才往这里放）；candidate：等主人确认的写法。没写的家，名单写法就是法人全称。",
+ "companies": {
+  "翰森药业集团有限公司": {
+   "legal": [
+    "翰森製藥集團有限公司"
+   ],
+   "verified": [],
+   "candidate": []
+  },
+  "江苏奥赛康药业股份有限公司": {
+   "legal": [
+    "江苏奥赛康药业有限公司"
+   ],
+   "verified": [],
+   "candidate": []
+  },
+  "信达生物制药集团": {
+   "legal": [
+    "Innovent Biologics, Inc.",
+    "信達生物製藥"
+   ],
+   "verified": [],
+   "candidate": []
+  },
+  "苏州开拓药业股份有限公司": {
+   "legal": [
+    "蘇州開拓藥業股份有限公司",
+    "Suzhou Kintor Pharmaceuticals, Inc."
+   ],
+   "verified": [],
+   "candidate": []
+  }
+ }
+}

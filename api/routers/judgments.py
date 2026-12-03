@@ -99,9 +99,11 @@ def revoke(body: RevokeIn, by: str = Depends(reviewer)):
 @router.get("/pending")
 def pending(kind: str | None = Query(None, pattern="^(country|same_drug|not_drug_name|same_company|drug_link)$"),
             audience: str | None = Query(None, pattern="^(student|teacher_only)$"),
-            limit: int | None = Query(None, ge=1, le=100000), offset: int = Query(0, ge=0)):
+            limit: int | None = Query(None, ge=1, le=100000), offset: int = Query(0, ge=0),
+            bucket: str | None = Query(None, pattern="^(student_ready|teacher_only|teacher_ready|held_tier4|key43)$"),
+            tier: int | None = Query(None, ge=0, le=4)):
     """给谁（audience）、哪种题（kind）在这里筛好；不给 limit 就是筛完的整张（一页上限 100,000 行）。回里 total、remaining、next_offset 说清楚还有多少没给。"""
-    return _run(judgments.pending, kind=kind, audience=audience, limit=limit, offset=offset)
+    return _run(judgments.pending, kind=kind, audience=audience, limit=limit, offset=offset, bucket=bucket, tier=tier)
 
 
 @router.get("/trail")
